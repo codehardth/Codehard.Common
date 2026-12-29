@@ -97,27 +97,35 @@ public static class ControllerExtensions
     }
     
     /// <summary>
-    /// Run the effect into IActionResult in a synchronous manner.
+    /// Run the effect synchronously and map its outcome to an action result.
     /// </summary>
+    /// <remarks>Effect resources are disposed before ASP.NET Core executes the result.</remarks>
     public static IActionResult RunToResult<T>(
         this Eff<T> eff,
         HttpStatusCode successStatusCode = HttpStatusCode.OK,
         ILogger? logger = default)
     {
+        using var env = EnvIO.New();
+
         return eff
-            .Run()
+            .Run(env)
             .MatchToResult(
                 successStatusCode: successStatusCode,
                 logger: logger);
     }
     
+    /// <summary>
+    /// Run the effect asynchronously and map its outcome to an action result.
+    /// </summary>
+    /// <remarks>Effect resources are disposed before ASP.NET Core executes the result.</remarks>
     public static async Task<IActionResult> RunToResultAsync<T>(
         this Eff<T> eff,
         HttpStatusCode successStatusCode = HttpStatusCode.OK,
         ILogger? logger = default,
         CancellationToken cancellationToken = default)
     {
-        var fin = await eff.RunAsync(EnvIO.New(token: cancellationToken));
+        using var env = EnvIO.New(token: cancellationToken);
+        var fin = await eff.RunAsync(env);
         
         return
             fin.MatchToResult(

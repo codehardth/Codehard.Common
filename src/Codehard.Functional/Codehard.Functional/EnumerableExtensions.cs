@@ -8,11 +8,18 @@ namespace System.Linq;
 public static class EnumerableExtensions
 {
     /// <summary>
-    /// Get the item at the first of the list or None if the list is empty.
+    /// Return the first element, or None if the sequence is empty or the first element is null.
     /// </summary>
     public static Option<T> FirstOrNone<T>(this IEnumerable<T> source)
     {
-        return source.FirstOrDefault();
+        ArgumentNullException.ThrowIfNull(source);
+
+        foreach (var item in source)
+        {
+            return Prelude.Optional(item);
+        }
+
+        return Option<T>.None;
     }
 
     /// <summary>
