@@ -6,11 +6,17 @@ using static LanguageExt.Prelude;
 
 namespace Codehard.Functional.EntityFramework.Converters;
 
-public sealed class OptionConverter<T> : ValueConverter<Option<T>, T?>
+/// <summary>Converts the whole Option value for storage.</summary>
+/// <remarks>
+/// The default conversion writes None as default(T), which cannot distinguish
+/// None from Some(default(T)) for non-nullable value types. For nullable storage
+/// and member queries use HasOptionProperty and AddOptionalTranslator instead.
+/// </remarks>
+public sealed class OptionConverter<T> : ValueConverter<Option<T>, T>
 {
     public OptionConverter()
         : base(
-            opt => opt.ValueUnsafe(),
+            opt => opt.ValueUnsafe()!,
             v => Optional(v))
     {
     }

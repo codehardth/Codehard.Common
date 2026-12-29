@@ -61,7 +61,7 @@ public static class ControllerExtensions
                             logger?.Log(hre);
                             return MapErrorToActionResult(hre);
                         default:
-                            logger?.Log(err);
+                            logger?.Log(err, exceptionHandler: WebApiExceptionHandler.Handle);
                             return MapErrorToActionResult(err);
                     }
                 });
@@ -90,7 +90,7 @@ public static class ControllerExtensions
                             logger?.Log(hre);
                             return MapErrorToActionResult(hre);
                         default:
-                            logger?.Log(err);
+                            logger?.Log(err, exceptionHandler: WebApiExceptionHandler.Handle);
                             return MapErrorToActionResult(err);
                     }
                 });

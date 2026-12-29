@@ -45,3 +45,44 @@ public static class LoggingExtensions
         }
     }
 }
+
+/// <summary>
+/// Provides methods to handle and log exceptions in a structured format for web APIs.
+/// </summary>
+public static class WebApiExceptionHandler
+{
+    /// <summary>
+    /// Handles the specified error by logging it using the provided logger
+    /// and applying the given log level.
+    /// </summary>
+    /// <param name="logger">The logger used to record the error information.</param>
+    /// <param name="error">The error instance containing details to handle and log.</param>
+    /// <param name="logLevel">The severity level of the log entry. Defaults to Information.</param>
+    public static void Handle(ILogger logger, Error error, LogLevel logLevel = LogLevel.Information)
+    {
+        error.Exception.Match(
+            Some: ex =>
+            {
+                if (ex is OperationCanceledException or TaskCanceledException &&
+                    logLevel < LogLevel.Error)
+                {
+                    logger.Log(logLevel, exception: ex, message: "{Message}", ex.Message);
+                }
+                else
+                {
+                    logger.LogError(ex, "{Message}", error.Message);
+                }
+            },
+            None: () =>
+            {
+                if (string.IsNullOrWhiteSpace(error.Message))
+                {
+                    logger.Log(logLevel, "{Code}", error.Code);
+                }
+                else
+                {
+                    logger.Log(logLevel, "{Code} : {Message}", error.Code, error.Message);
+                }
+            });
+    }
+}

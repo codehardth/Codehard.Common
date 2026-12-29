@@ -7,7 +7,11 @@ namespace Codehard.Functional.Logger;
 /// </summary>
 public static class LoggerExtensions
 {
-    private static Unit Log(this ILogger logger, Option<Error> errorOpt, LogLevel logLevel = LogLevel.Information)
+    private static Unit Log(
+        this ILogger logger,
+        Option<Error> errorOpt,
+        LogLevel logLevel = LogLevel.Information,
+        Action<ILogger, Error, LogLevel>? exceptionHandler = null)
     {
         return
             errorOpt.Match(
@@ -15,20 +19,16 @@ public static class LoggerExtensions
                 {
                     Log(logger, error.Inner, logLevel);
 
-                    return
-                        error.Exception.Match(
-                            Some: ex => logger.LogError(ex, "{Message}", error.Message),
-                            None: () =>
-                            {
-                                if (string.IsNullOrWhiteSpace(error.Message))
-                                {
-                                    logger.Log(logLevel, "{Code}", error.Code);
-                                }
-                                else
-                                {
-                                    logger.Log(logLevel, "{Code} : {Message}", error.Code, error.Message);
-                                }
-                            });
+                    if (exceptionHandler != null)
+                    {
+                        exceptionHandler?.Invoke(logger, error, logLevel);
+                    }
+                    else
+                    {
+                        DefaultExceptionHandler.Handle(logger, error, logLevel);
+                    }
+
+                    return unit;
                 },
                 None: unit);
     }
@@ -58,25 +58,35 @@ public static class LoggerExtensions
     /// <param name="logger"></param>
     /// <param name="error"></param>
     /// <param name="logLevel"></param>
+    /// <param name="exceptionHandler"></param>
     /// <returns></returns>
-    public static Unit Log(this ILogger logger, Error error, LogLevel logLevel = LogLevel.Information)
+    public static Unit Log(
+        this ILogger logger,
+        Error error,
+        LogLevel logLevel = LogLevel.Information,
+        Action<ILogger, Error, LogLevel>? exceptionHandler = null)
     {
-        Log(logger, Some(error), logLevel);
+        Log(logger, Some(error), logLevel, exceptionHandler);
 
         return unit;
     }
 
     /// <summary>
-    /// Log as error if an error contains exception, otherwise log information if there is a message within an error object.
-    /// Then returns the error back.
+    /// Log as an error if an error contains an exception, otherwise log information if there is a message within an error object.
+    /// Then returns the error.
     /// </summary>
     /// <param name="logger"></param>
     /// <param name="error"></param>
     /// <param name="logLevel"></param>
+    /// <param name="exceptionHandler"></param>
     /// <returns></returns>
-    public static Error DoLog(this ILogger logger, Error error, LogLevel logLevel = LogLevel.Information)
+    public static Error DoLog(
+        this ILogger logger,
+        Error error,
+        LogLevel logLevel = LogLevel.Information,
+        Action<ILogger, Error, LogLevel>? exceptionHandler = null)
     {
-        Log(logger, Some(error), logLevel);
+        Log(logger, Some(error), logLevel, exceptionHandler);
 
         return error;
     }
@@ -87,11 +97,16 @@ public static class LoggerExtensions
     /// <param name="logger"></param>
     /// <param name="fin"></param>
     /// <param name="logLevel"></param>
+    /// <param name="exceptionHandler"></param>
     /// <typeparam name="T"></typeparam>
     /// <returns></returns>
-    public static Fin<T> LogIfFail<T>(this ILogger logger, Fin<T> fin, LogLevel logLevel = LogLevel.Information)
+    public static Fin<T> LogIfFail<T>(
+        this ILogger logger,
+        Fin<T> fin,
+        LogLevel logLevel = LogLevel.Information,
+        Action<ILogger, Error, LogLevel>? exceptionHandler = null)
     {
-        fin.IfFail(err => Log(logger, err, logLevel));
+        fin.IfFail(err => Log(logger, err, logLevel, exceptionHandler));
 
         return fin;
     }
