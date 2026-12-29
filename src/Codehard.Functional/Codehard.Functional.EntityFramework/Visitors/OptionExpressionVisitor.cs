@@ -1,5 +1,6 @@
 using System.Linq.Expressions;
 using LanguageExt;
+using LanguageExt.UnsafeValueAccess;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
@@ -115,7 +116,7 @@ public class OptionExpressionVisitor : ExpressionVisitor
         if (body is MethodCallExpression { Object: null, Arguments.Count: 1 } factory &&
             ((factory.Method.DeclaringType == typeof(Prelude) &&
               factory.Method.Name is nameof(Prelude.Some) or nameof(Prelude.Optional)) ||
-             (factory.Method.DeclaringType == body.Type && factory.Method.Name == nameof(Option<int>.Some))))
+             (factory.Method.DeclaringType == typeof(Option) && factory.Method.Name == nameof(Option.Some))))
             return Lift(Visit(factory.Arguments[0]), type);
 
         if (body is DefaultExpression) return Expression.Constant(null, type);
@@ -143,7 +144,7 @@ public class OptionExpressionVisitor : ExpressionVisitor
     }
 
     private static Option<T> FromColumn<T>(object? value)
-        => value == null ? Option<T>.None : Option<T>.Some((T)value);
+        => value == null ? Option<T>.None : Option.Some((T)value);
 
     /// <inheritdoc />
     protected override Expression VisitBinary(BinaryExpression node)
@@ -180,13 +181,12 @@ public class OptionExpressionVisitor : ExpressionVisitor
         var args = option.Type.GetGenericArguments();
         if (option is ConstantExpression constant)
         {
-            // An Option contains zero or one element. Box before taking the default
-            // so None always becomes null, including for value types.
-            var value = ((System.Collections.IEnumerable)constant.Value!).Cast<object>().SingleOrDefault();
+            var optional = (IOptional)constant.Value!;
+            var value = optional.IsSome ? optional.MatchUntyped(x => x, () => null!) : null;
             return Expression.Constant(value, columnType);
         }
 
-        if (option is ParameterExpression { Name: { } name } && compilation != null)
+        if (option is QueryParameterExpression { Name: var name } && compilation != null)
         {
             var context = QueryCompilationContext.QueryContextParameter;
             var read = Expression.Call(typeof(OptionExpressionVisitor), nameof(ReadParameter),
@@ -204,10 +204,10 @@ public class OptionExpressionVisitor : ExpressionVisitor
     }
 
     private static object? ReadParameter<T>(QueryContext context, string name)
-        => Unwrap((Option<T>)context.ParameterValues[name]!);
+        => Unwrap((Option<T>)context.Parameters[name]!);
 
     private static object? Unwrap<T>(Option<T> value)
-        => value.MatchUnsafe<object?>(some => some, () => null);
+        => value.IsSome ? (object?)value.ValueUnsafe() : null;
 
     /// <inheritdoc />
     protected override Expression VisitMethodCall(MethodCallExpression node)

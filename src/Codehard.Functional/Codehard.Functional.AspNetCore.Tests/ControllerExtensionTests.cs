@@ -15,40 +15,22 @@ public class ControllerExtensionTests
     [InlineData(HttpStatusCode.OK, "FailSuccessfully")]
     [InlineData(HttpStatusCode.NotFound, "Err404")]
     [InlineData(HttpStatusCode.InternalServerError, "Err500")]
-    public async Task WhenRunToResultWithFail_ShouldLogAndReturnCorrespondingHttpHeader(
-        HttpStatusCode expectedStatusCode,
-        string expectedData)
+    public async Task FailedEffectWritesStatusErrorCodeAndTraceId(
+        HttpStatusCode expectedStatusCode, string errorCode)
     {
-        // Arrange
-        var aff = Aff(() => ValueTask.FromException<int>(
-            new Exception("Something went wrong")));
+        var eff = liftEff(async () => await ValueTask.FromException<int>(new Exception("Something went wrong")));
+        var http = new DefaultHttpContext { TraceIdentifier = "test-trace" };
+        using var body = new MemoryStream();
+        http.Response.Body = body;
 
-        var actionContextMock = new Mock<ActionContext>();
-        var httpContextMock = new Mock<HttpContext>();
-        var httpResponseMock = new Mock<HttpResponse>();
-        var headerDictionary = new HeaderDictionary();
+        var result = await eff.MapFailToHttpResultError(expectedStatusCode, errorCode).RunToResultAsync();
+        await result.ExecuteResultAsync(new ActionContext { HttpContext = http });
 
-        httpResponseMock
-            .SetupGet(hr => hr.Headers)
-            .Returns(() => headerDictionary);
-
-        httpContextMock
-            .SetupGet(hc => hc.Response)
-            .Returns(() => httpResponseMock.Object);
-
-        actionContextMock.Object.HttpContext = httpContextMock.Object;
-
-        // Act
-        var actionResult =
-            await aff.MapFailToHttpResultError(expectedStatusCode, expectedData)
-                .RunToResultAsync();
-        await actionResult.ExecuteResultAsync(actionContextMock.Object);
-
-        // Assert
-        httpResponseMock.VerifySet(
-            hr => hr.StatusCode = (int)expectedStatusCode, Times.Once());
-        Assert.IsType<ErrorWrapperActionResult>(actionResult);
-        Assert.Equal(expectedData, headerDictionary["x-error-code"]);
+        Assert.IsType<ErrorWrapperActionResult>(result);
+        Assert.Equal((int)expectedStatusCode, http.Response.StatusCode);
+        Assert.Equal(errorCode, http.Response.Headers["x-error-code"]);
+        Assert.Equal(http.TraceIdentifier, http.Response.Headers["x-trace-id"]);
+        Assert.Equal(http.TraceIdentifier, System.Text.Encoding.UTF8.GetString(body.ToArray()));
     }
 
     [Fact]
@@ -56,7 +38,7 @@ public class ControllerExtensionTests
     {
         // Arrange
         var error = Error.New(500, "Test error message");
-        var fin = FinFail<string>(error);
+        var fin = Fin.Fail<string>(error);
         var mockLogger = new Mock<ILogger>();
 
         // Act
@@ -83,7 +65,7 @@ public class ControllerExtensionTests
     {
         // Arrange
         var httpError = HttpResultError.New(HttpStatusCode.BadRequest, "Bad request error");
-        var fin = FinFail<string>(httpError);
+        var fin = Fin.Fail<string>(httpError);
         var mockLogger = new Mock<ILogger>();
 
         // Act
@@ -109,7 +91,7 @@ public class ControllerExtensionTests
     {
         // Arrange
         var error = Error.New(500, "Test error message");
-        var fin = FinFail<string>(error);
+        var fin = Fin.Fail<string>(error);
 
         // Act & Assert
         var exception = Record.Exception(() => fin.MatchToResult(logger: null));
@@ -125,7 +107,7 @@ public class ControllerExtensionTests
         // Arrange
         var exception = new InvalidOperationException("Test exception");
         var error = Error.New(exception);
-        var fin = FinFail<string>(error);
+        var fin = Fin.Fail<string>(error);
         var mockLogger = new Mock<ILogger>();
 
         // Act
@@ -145,60 +127,37 @@ public class ControllerExtensionTests
             Times.Once);
     }
 
-    [Fact]
-    public void WhenMatchToResultWithTaskCanceledException_ShouldLogAsInformation()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void WhenMatchToResultWithCancellation_ShouldLogAsInformation(
+        bool taskCanceled, bool preserveException)
     {
-        // Arrange
-        var exception = new TaskCanceledException("Operation was canceled");
-        var error = Error.New(exception);
-        var fin = FinFail<string>(error);
+        Exception exception = taskCanceled
+            ? new TaskCanceledException("Operation was canceled")
+            : new OperationCanceledException("Operation was canceled");
+
+        // LanguageExt v5 normalizes Error.New(exception) to Errors.Cancelled.
+        // Supplying an explicit message keeps the original exception.
+        var error = preserveException ? Error.New(exception.Message, exception) : Error.New(exception);
+        var expectedMessage = preserveException ? exception.Message : Errors.Cancelled.Message;
+        var expectedException = preserveException ? exception : null;
         var mockLogger = new Mock<ILogger>();
 
-        // Act
-        var result = fin.MatchToResult(logger: mockLogger.Object);
+        var result = Fin.Fail<string>(error).MatchToResult(logger: mockLogger.Object);
 
-        // Assert
         Assert.IsType<ErrorWrapperActionResult>(result);
-
-        // Verify that Log was called with Information level for TaskCanceledException
-        // WebApiExceptionHandler has special handling for TaskCanceledException
         mockLogger.Verify(
             x => x.Log(
                 LogLevel.Information,
                 It.IsAny<EventId>(),
-                It.Is<It.IsAnyType>((o, t) =>
-                    o.ToString()!.Contains("Operation was canceled")),
-                It.IsAny<Exception>(),
+                It.Is<It.IsAnyType>((o, t) => o.ToString()!.Contains(expectedMessage)),
+                It.Is<Exception?>(ex => ex == expectedException),
                 It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
             Times.Once);
-    }
-
-    [Fact]
-    public void WhenMatchToResultWithOperationCanceledException_ShouldLogAsInformation()
-    {
-        // Arrange
-        var exception = new OperationCanceledException("Operation was canceled");
-        var error = Error.New(exception);
-        var fin = FinFail<string>(error);
-        var mockLogger = new Mock<ILogger>();
-
-        // Act
-        var result = fin.MatchToResult(logger: mockLogger.Object);
-
-        // Assert
-        Assert.IsType<ErrorWrapperActionResult>(result);
-
-        // Verify that Log was called with Information level for OperationCanceledException
-        // WebApiExceptionHandler has special handling for OperationCanceledException
-        mockLogger.Verify(
-            x => x.Log(
-                LogLevel.Information,
-                It.IsAny<EventId>(),
-                It.Is<It.IsAnyType>((o, t) =>
-                    o.ToString()!.Contains("Operation was canceled")),
-                It.IsAny<Exception>(),
-                It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
-            Times.Once);
+        mockLogger.VerifyNoOtherCalls();
     }
 
     [Fact]
@@ -206,7 +165,7 @@ public class ControllerExtensionTests
     {
         // Arrange
         var error = Error.New(404, ""); // Empty message
-        var fin = FinFail<string>(error);
+        var fin = Fin.Fail<string>(error);
         var mockLogger = new Mock<ILogger>();
 
         // Act
@@ -232,7 +191,7 @@ public class ControllerExtensionTests
     public void WhenMatchToResultWithSuccessValue_ShouldNotLog()
     {
         // Arrange
-        var fin = FinSucc("success value");
+        var fin = Fin.Succ("success value");
         var mockLogger = new Mock<ILogger>();
 
         // Act
@@ -260,7 +219,7 @@ public class ControllerExtensionTests
     {
         // Arrange
         var error = Error.New(500, "Test error message");
-        var fin = FinFail<Option<string>>(error);
+        var fin = Fin.Fail<Option<string>>(error);
         var mockLogger = new Mock<ILogger>();
 
         // Act
@@ -286,7 +245,7 @@ public class ControllerExtensionTests
     public void WhenMatchToResultOptionWithSomeValue_ShouldReturnObjectResult()
     {
         // Arrange
-        var fin = FinSucc(Some("test value"));
+        var fin = Fin.Succ(Some("test value"));
         var mockLogger = new Mock<ILogger>();
 
         // Act
@@ -313,7 +272,7 @@ public class ControllerExtensionTests
     public void WhenMatchToResultOptionWithNoneValue_ShouldReturnNotFound()
     {
         // Arrange
-        var fin = FinSucc(Option<string>.None);
+        var fin = Fin.Succ(Option<string>.None);
         var mockLogger = new Mock<ILogger>();
 
         // Act

@@ -30,14 +30,14 @@ public class QueryTests
         public Task<Fin<PongQueryResult>> Handle(Ping request, CancellationToken cancellationToken)
         {
             return Task.FromResult(
-                Fin<PongQueryResult>.Succ(
+                Fin.Succ<PongQueryResult>(
                     new PongQueryResult.Success(new Pong { Message = request.Message + " Pong" })));
         }
         
         public Task<Fin<PongQueryResult>> Handle(PingNotFound request, CancellationToken cancellationToken)
         {
             return Task.FromResult(
-                Fin<PongQueryResult>.Fail(
+                Fin.Fail<PongQueryResult>(
                     new ExpectedResultError(new PongQueryResult.NotFound())));
         }
     }
@@ -66,9 +66,9 @@ public class QueryTests
 
         var response =
             await mediator
-                .SendQueryAff<Ping, PongQueryResult>(new Ping { Message = "Ping" })
+                .SendQueryEff<Ping, PongQueryResult>(new Ping { Message = "Ping" })
                 .MapExpectedResultError()
-                .Run();
+                .RunAsync();
 
         // Assert
         Assert.True(response.IsSucc);
@@ -112,9 +112,9 @@ public class QueryTests
 
         var response =
             await mediator
-                .SendQueryAff<PingNotFound, PongQueryResult>(new PingNotFound { Message = "Ping" })
+                .SendQueryEff<PingNotFound, PongQueryResult>(new PingNotFound { Message = "Ping" })
                 .MapExpectedResultError()
-                .Run();
+                .RunAsync();
 
         // Assert
         Assert.True(response.IsSucc);

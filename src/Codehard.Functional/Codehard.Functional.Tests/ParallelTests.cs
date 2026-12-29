@@ -40,13 +40,13 @@ public class ParallelTests
         // Arrange
         var logger = new LogifyStub();
 
-        var affs =
+        var effs =
             Enumerable.Range(0, count)
-                .Map(i => Aff(async () => await logger.LogAsync(i)))
+                .Select(i => liftEff(async () => await logger.LogAsync(i)))
                 .ToArray();
 
         // Act
-        var fin = await IterParallel(affs).Run();
+        var fin = await IterParallel(effs).RunAsync();
 
         // Assert
         Assert.Equal(count, logger.InvokeCount);
@@ -59,15 +59,51 @@ public class ParallelTests
         // Arrange
         var logger = new LogifyStub();
 
-        var affs =
+        var effs =
             Enumerable.Range(0, 3)
-                .Map(_ => Aff(async () => await logger.LogAsync(null)))
+                .Select(_ => liftEff(async () => await logger.LogAsync(null)))
                 .ToArray();
 
         // Act
-        var fin = await IterParallel(affs).Run();
+        var fin = await IterParallel(effs).RunAsync();
 
         // Assert
         Assert.True(fin.IsFail);
+    }
+
+    [Fact]
+    public async Task IterParallelStartsBothEffectsBeforeEitherCompletesAndForwardsToken()
+    {
+        using var source = new CancellationTokenSource();
+        using var env = EnvIO.New(token: source.Token);
+        var bothStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = 0;
+
+        async Task<int> Work(CancellationToken token)
+        {
+            Assert.Equal(env.Token, token);
+            if (Interlocked.Increment(ref started) == 2)
+                bothStarted.TrySetResult();
+
+            await bothStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+            return 1;
+        }
+
+        Eff<int> work = liftIO(io => Work(io.Token));
+        var program = IterParallel(work, work);
+        Assert.Equal(0, started);
+        (await program.RunAsync(env)).ThrowIfFail();
+        Assert.Equal(2, started);
+    }
+
+    [Fact]
+    public async Task IterParallelKeepsAllErrors()
+    {
+        var result = await IterParallel(
+            FailEff<int>(Error.New("first")), SuccessEff(1), FailEff<int>(Error.New("last"))).RunAsync();
+
+        var message = result.Match(_ => string.Empty, error => error.ToString());
+        Assert.Contains("first", message);
+        Assert.Contains("last", message);
     }
 }

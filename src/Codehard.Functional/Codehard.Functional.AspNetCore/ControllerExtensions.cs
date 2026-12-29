@@ -33,7 +33,7 @@ public static class ControllerExtensions
                             ? (HttpStatusCode)err.Code
                             : HttpStatusCode.InternalServerError,
                         err.Message,
-                        error: err)),
+                        inner: err)),
             };
     }
 
@@ -48,7 +48,7 @@ public static class ControllerExtensions
     public static IActionResult MatchToResult<T>(
         this Fin<T> fin,
         HttpStatusCode successStatusCode = HttpStatusCode.OK,
-        ILogger? logger = null)
+        ILogger? logger = default)
     {
         return fin
             .Match(
@@ -69,12 +69,12 @@ public static class ControllerExtensions
 
     /// <summary>
     /// Match a Fin of Option <typeparamref name="T"/> into IActionResult.
-    /// When the option is none, the NotFound status is returned.
+    /// When option is none the NotFound status is returned.
     /// </summary>
     public static IActionResult MatchToResult<T>(
         this Fin<Option<T>> fin,
         HttpStatusCode successStatusCode = HttpStatusCode.OK,
-        ILogger? logger = null)
+        ILogger? logger = default)
     {
         return fin
             .Match(
@@ -95,39 +95,32 @@ public static class ControllerExtensions
                     }
                 });
     }
-
-    /// <summary>
-    /// Run the async effect into IActionResult in an asynchronous manner.
-    /// </summary>
-    /// <param name="aff"></param>
-    /// <param name="successStatusCode"></param>
-    /// <param name="logger"></param>
-    /// <typeparam name="T"></typeparam>
-    /// <returns></returns>
-    public static ValueTask<IActionResult> RunToResultAsync<T>(
-        this Aff<T> aff,
-        HttpStatusCode successStatusCode = HttpStatusCode.OK,
-        ILogger? logger = null)
-    {
-        return aff
-            .Run()
-            .Map(fin => fin
-                .MatchToResult(
-                    successStatusCode: successStatusCode,
-                    logger: logger));
-    }
     
     /// <summary>
-    /// Run the effect into IActionResult synchronously.
+    /// Run the effect into IActionResult in a synchronous manner.
     /// </summary>
     public static IActionResult RunToResult<T>(
         this Eff<T> eff,
         HttpStatusCode successStatusCode = HttpStatusCode.OK,
-        ILogger? logger = null)
+        ILogger? logger = default)
     {
         return eff
             .Run()
             .MatchToResult(
+                successStatusCode: successStatusCode,
+                logger: logger);
+    }
+    
+    public static async Task<IActionResult> RunToResultAsync<T>(
+        this Eff<T> eff,
+        HttpStatusCode successStatusCode = HttpStatusCode.OK,
+        ILogger? logger = default,
+        CancellationToken cancellationToken = default)
+    {
+        var fin = await eff.RunAsync(EnvIO.New(token: cancellationToken));
+        
+        return
+            fin.MatchToResult(
                 successStatusCode: successStatusCode,
                 logger: logger);
     }

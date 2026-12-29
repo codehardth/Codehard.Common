@@ -1,26 +1,27 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
-        <TargetFramework>net6.0</TargetFramework>
+        <TargetFramework>net10.0</TargetFramework>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
-        <Version>3.0.1</Version>
+        <Version>4.0.0-preview.1</Version>
         <Description>A library contains common code related to Entity Framework Core.</Description>
         <PackageProjectUrl>https://github.com/codehardth/Codehard.Common</PackageProjectUrl>
         <RepositoryUrl>https://github.com/codehardth/Codehard.Common</RepositoryUrl>
-        <PackageReleaseNotes>Added an interceptors for domain event processing.</PackageReleaseNotes>
+        <PackageReleaseNotes>Targets .NET 10 and EF Core 10.</PackageReleaseNotes>
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
         <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="Microsoft.EntityFrameworkCore" Version="7.0.14" />
-        <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="7.0.14">
+        <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.16" />
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.16">
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers</IncludeAssets>
         </PackageReference>
-        <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="7.0.14" />
-        <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="8.0.0" />
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.16" />
+        <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.16" />
+        <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" />
     </ItemGroup>
 
     <ItemGroup>

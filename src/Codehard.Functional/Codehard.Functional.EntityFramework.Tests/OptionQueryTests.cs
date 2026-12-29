@@ -89,7 +89,7 @@ public class OptionQueryTests : IDisposable
     {
         var query = Rows.OrderByDescending(x => x.Score).Select(x => x.Score);
         Assert.Contains("ORDER BY", query.ToQueryString());
-        Assert.Equal(new[] { Option<int>.Some(42), Option<int>.Some(0), Option<int>.None }, query.ToArray());
+        Assert.Equal(new[] { Option.Some(42), Option.Some(0), Option<int>.None }, query.ToArray());
         Assert.Equal(1, Rows.OrderBy(x => x.Score).First().Id);
         Assert.Equal(3, Rows.OrderBy(x => x.Id % 2).ThenBy(x => x.Score).Last().Id);
     }
@@ -156,7 +156,7 @@ public class OptionQueryTests : IDisposable
     {
         var query = Rows.OrderBy(x => x.Id).Select(x => x.Name.Map(s => s.Length).Map(n => n + 1));
         Assert.Contains("length(", query.ToQueryString().ToLowerInvariant());
-        Assert.Equal(new[] { Option<int>.None, Option<int>.Some(1), Option<int>.Some(4) }, query.ToArray());
+        Assert.Equal(new[] { Option<int>.None, Option.Some(1), Option.Some(4) }, query.ToArray());
         Assert.Equal(1, Rows.Single(x => x.Score.Map(n => 0).IsNone).Id);
         Assert.Equal(2, Rows.Count(x => x.Score.Map(n => 0) == 0));
     }
@@ -176,8 +176,8 @@ public class OptionQueryTests : IDisposable
         var query = Rows.OrderBy(x => x.Id)
             .Select(x => x.Score.Bind(n => n == 0 ? Option<int>.None : Prelude.Some(n + 1)));
         Assert.Contains("CASE", query.ToQueryString());
-        Assert.Equal(new[] { Option<int>.None, Option<int>.None, Option<int>.Some(43) }, query.ToArray());
-        Assert.Equal(2, Rows.Count(x => x.Score.Bind(n => Option<int>.Some(0)) == 0));
+        Assert.Equal(new[] { Option<int>.None, Option<int>.None, Option.Some(43) }, query.ToArray());
+        Assert.Equal(2, Rows.Count(x => x.Score.Bind(n => Option.Some(0)) == 0));
     }
 
     [Fact]

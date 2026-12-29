@@ -1,6 +1,6 @@
 # Querying LanguageExt Option properties
 
-This example targets LanguageExt.Core 4.4.7 and EF Core 7.0.14.
+This example targets LanguageExt.Core 5.0.0-beta-78 and EF Core 10.0.16.
 Map a nullable scalar field, expose an Option in the domain and register
 the translator after configuring the database provider.
 
@@ -16,7 +16,7 @@ public sealed class Customer
     public Option<int> Score
     {
         get => Prelude.Optional(score);
-        set => score = value.MatchUnsafe<int?>(n => n, () => null);
+        set => score = value.ToNullable();
     }
 }
 
@@ -110,8 +110,7 @@ columns and preserve existing column names, constraints and indexes. Historical
 zeros cannot be classified without another source of information. Never convert
 all existing zeros to NULL automatically.
 
-Run the SQLite integration tests from the repository root with a recent SDK
-and the .NET 6 runtime installed.
+Run the SQLite integration tests from the repository root with the .NET 10 SDK.
 
 ```sh
 dotnet test src/Codehard.Functional/Codehard.Functional.EntityFramework.Tests

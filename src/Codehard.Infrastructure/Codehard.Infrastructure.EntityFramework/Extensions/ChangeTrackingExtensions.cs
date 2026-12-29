@@ -175,7 +175,7 @@ public static class ChangeTrackingExtensions
             var getter = property.GetGetter();
             // A missing non-key FK is supplied by the selected parent. Identifying
             // FKs must be present because they also participate in the lookup.
-            if (!property.IsPrimaryKey() && getter.HasDefaultValue(child))
+            if (!property.IsPrimaryKey() && getter.HasSentinelValue(child))
                 continue;
 
             if (!property.GetKeyValueComparer().Equals(getter.GetClrValue(child), parentKey[i]))
