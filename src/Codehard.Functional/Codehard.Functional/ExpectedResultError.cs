@@ -17,7 +17,7 @@ public record ExpectedResultError : Expected
             0,
             exception == null
                 ? Option<Error>.None
-                : Option<Error>.Some(ErrorException.New(exception)))
+                : Some(Error.New(exception)))
     {
         this.ErrorObject = errorObject;
     }

@@ -25,7 +25,7 @@ public sealed record Db<TContext, A>(ReaderT<TContext, IO, A> RunDb) : K<Db<TCon
 
     /// <summary>Sequence the next operation after a successful result.</summary>
     public Db<TContext, C> SelectMany<B, C>(Func<A, K<IO, B>> bind, Func<A, B, C> project) =>
-        this.Kind().SelectMany(bind, project).As();
+        SelectMany(a => Db<TContext>.Lift(bind(a).As()), project);
 
     /// <summary>Use the right side to handle a failure of the left side.</summary>
     public static Db<TContext, A> operator |(Db<TContext, A> ma, Db<TContext, A> mb) =>
@@ -46,7 +46,7 @@ public sealed record Db<TContext, A>(ReaderT<TContext, IO, A> RunDb) : K<Db<TCon
 
 /// <summary>Sequential operations on a caller-supplied context.</summary>
 public abstract class Db<TContext> :
-    Monad<Db<TContext>>, Readable<Db<TContext>, TContext>, Fallible<Db<TContext>>
+    MonadUnliftIO<Db<TContext>>, Readable<Db<TContext>, TContext>, Fallible<Db<TContext>>
     where TContext : DbContext
 {
     /// <summary>Transform a successful result.</summary>
@@ -62,6 +62,16 @@ public abstract class Db<TContext> :
         K<Db<TContext>, Func<A, B>> function, K<Db<TContext>, A> db) =>
         Bind(function, f => Map(f, db));
 
+    /// <summary>Force the deferred argument only after the function succeeds.</summary>
+    public static K<Db<TContext>, B> Apply<A, B>(
+        K<Db<TContext>, Func<A, B>> function, Memo<Db<TContext>, A> db) =>
+        Bind(function, f => Map(f, db.Value));
+
+    /// <summary>Run a stack-safe loop on the same context using the IO interpreter.</summary>
+    public static K<Db<TContext>, B> Recur<A, B>(
+        A initial, Func<A, K<Db<TContext>, Next<A, B>>> step) =>
+        new Db<TContext, B>(new(ctx => Monad.recur<IO, A, B>(initial, a => step(a).Run(ctx))));
+
     /// <summary>Sequence computations using the same context, stopping at the first failure.</summary>
     public static K<Db<TContext>, B> Bind<A, B>(
         K<Db<TContext>, A> db, Func<A, K<Db<TContext>, B>> bind) =>
@@ -69,7 +79,7 @@ public abstract class Db<TContext> :
 
     /// <summary>Read from the context when the IO executes.</summary>
     public static K<Db<TContext>, A> Asks<A>(Func<TContext, A> f) =>
-        new Db<TContext, A>(new(ctx => IO<A>.Lift(() => f(ctx))));
+        new Db<TContext, A>(new(ctx => IO.lift(() => f(ctx))));
 
     /// <summary>Use a different context only for the supplied computation.</summary>
     public static K<Db<TContext>, A> Local<A>(Func<TContext, TContext> f, K<Db<TContext>, A> db) =>
@@ -99,7 +109,7 @@ public abstract class Db<TContext> :
 
     /// <summary>Create and consume a fresh ValueTask once per execution.</summary>
     public static Db<TContext, A> LiftValueTask<A>(Func<TContext, CancellationToken, ValueTask<A>> operation) =>
-        new(new(ctx => liftIO(async io => await operation(ctx, io.Token))));
+        new(new(ctx => IO.liftVAsync(io => operation(ctx, io.Token))));
 
     /// <summary>Save all pending changes on this context, including any tracked before the workflow.</summary>
     public static Db<TContext, Unit> Save() =>
@@ -111,7 +121,11 @@ public abstract class Db<TContext> :
     /// <summary>Recover matching errors using the same context and its existing tracked state.</summary>
     public static K<Db<TContext>, A> Catch<A>(
         K<Db<TContext>, A> db, Func<Error, bool> predicate, Func<Error, K<Db<TContext>, A>> handler) =>
-        new Db<TContext, A>(new(ctx => db.Run(ctx).Catch(predicate, error => handler(error).Run(ctx))));
+        // In beta-78 nested IO catches can select the inner handler for an unmatched error.
+        // Check the predicate here and rethrow through IO so the enclosing handler sees it.
+        new Db<TContext, A>(new(ctx => db.Run(ctx).Catch(
+            _ => true,
+            error => predicate(error) ? handler(error).Run(ctx) : IO.fail<A>(error))));
 }
 
 /// <summary>Conversions and execution for typed database workflows.</summary>

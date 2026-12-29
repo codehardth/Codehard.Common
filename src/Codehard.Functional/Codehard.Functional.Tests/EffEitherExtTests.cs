@@ -23,7 +23,7 @@ public class EffEitherExtTests
     public void WhenCallMapNoneToLeftOnEffOfSome_ShouldGetEffOfRight()
     {
         // Arrange
-        var effOpt = SuccessEff(Option<int>.Some(1));
+        var effOpt = SuccessEff(Some(1));
 
         // Act
         var result = 

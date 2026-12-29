@@ -2,6 +2,7 @@ using LanguageExt;
 using LanguageExt.UnsafeValueAccess;
 using Marten;
 using Marten.Services.Json;
+using JasperFx;
 using Weasel.Core;
 
 namespace Codehard.Functional.Marten.Tests;

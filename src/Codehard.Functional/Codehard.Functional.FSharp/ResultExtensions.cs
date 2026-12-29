@@ -24,8 +24,8 @@ namespace Codehard.Functional.FSharp
         {
             return
                 result.IsError
-                    ? FinFail<T>(errorMapper(result.ErrorValue))
-                    : FinSucc(result.ResultValue);
+                    ? Fin.Fail<T>(errorMapper(result.ErrorValue))
+                    : Fin.Succ(result.ResultValue);
         }
 
         /// <summary>

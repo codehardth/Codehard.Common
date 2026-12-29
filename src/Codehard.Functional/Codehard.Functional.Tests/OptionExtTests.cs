@@ -85,7 +85,7 @@ public class OptionalExtTests
     public void IfSomeEff_ExecutesFunction_WhenOptionContainsValue()
     {
         // Arrange
-        var optional = Option<int>.Some(5);
+        var optional = Some(5);
         var valueToChange = 0;
 
         // Act

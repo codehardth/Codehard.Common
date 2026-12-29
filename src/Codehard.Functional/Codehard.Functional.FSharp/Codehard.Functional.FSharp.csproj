@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <Version>3.0.0-preview-8</Version>
@@ -14,8 +14,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="FSharp.Core" Version="8.0.400" />
-    <PackageReference Include="LanguageExt.Core" Version="5.0.0-beta-46" />
+    <PackageReference Include="FSharp.Core" Version="10.1.405" />
+    <PackageReference Include="LanguageExt.Core" Version="5.0.0-beta-78" />
   </ItemGroup>
 
 </Project>

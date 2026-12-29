@@ -54,12 +54,14 @@ public static class Prelude
         Eff<Fin<A>[]> runAll = liftIO(env =>
             Task.WhenAll(effs.Select(eff => eff.RunAsync(env))));
 
-        return runAll.Bind(results =>
-            results.Any(result => result.IsFail)
-                ? FailEff<Unit>(Error.Many(results.Where(result => result.IsFail)
-                    .Match(Succ: _ => Error.New(string.Empty), Fail: error => error)
-                    .ToArray()))
-                : unitEff);
+        return runAll.Bind<Unit>(results =>
+        {
+            var errors = new List<Error>();
+            foreach (var result in results)
+                result.IfFail(errors.Add);
+
+            return errors.Count == 0 ? SuccessEff(unit) : FailEff<Unit>(Error.Many(errors.ToArray()));
+        });
     }
     
     /// <summary>

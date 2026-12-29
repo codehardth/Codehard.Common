@@ -55,41 +55,6 @@ internal sealed class Compiler<TCodeGenerator>
 
     private static Compilation CreateCompilation(params string[] sources)
     {
-        var systemRuntimePath =
-            AppDomain.CurrentDomain.GetAssemblies()
-                .Where(asm => !string.IsNullOrWhiteSpace(asm.FullName))
-                .FirstOrDefault(asm => asm.FullName!.StartsWith("System.Runtime"))?
-                .Location;
-        
-        if (systemRuntimePath is null)
-        {
-            throw new InvalidOperationException(
-                "Unable to load `System.Runtime` which is required for the compiler to run.");
-        }
-        
-        var netstandard =
-            AppDomain.CurrentDomain.GetAssemblies()
-                .Where(asm => !string.IsNullOrWhiteSpace(asm.FullName))
-                .FirstOrDefault(asm => asm.FullName!.StartsWith("netstandard"))?
-                .Location;
-        
-        if (netstandard is null)
-        {
-            throw new InvalidOperationException(
-                "Unable to load `netstandard` which is required for the compiler to run.");
-        }
-
-        var taskExtensions =
-            Path.Combine(
-                Directory.GetCurrentDirectory(),
-                "System.Threading.Tasks.Extensions.dll");
-        
-        if (taskExtensions is null)
-        {
-            throw new InvalidOperationException(
-                "Unable to load `System.Threading.Tasks.Extensions` which is required for the compiler to run.");
-        }
-        
         return
             CSharpCompilation.Create(
                 "compilation",
@@ -99,9 +64,8 @@ internal sealed class Compiler<TCodeGenerator>
                     MetadataReference.CreateFromFile(typeof(object).GetTypeInfo().Assembly.Location),
                     MetadataReference.CreateFromFile(typeof(Eff<>).GetTypeInfo().Assembly.Location),
                     MetadataReference.CreateFromFile(typeof(DbContext).GetTypeInfo().Assembly.Location),
-                    MetadataReference.CreateFromFile(taskExtensions),
-                    MetadataReference.CreateFromFile(netstandard),
-                    MetadataReference.CreateFromFile(systemRuntimePath),
+                    MetadataReference.CreateFromFile(Assembly.Load("netstandard").Location),
+                    MetadataReference.CreateFromFile(Assembly.Load("System.Runtime").Location),
                 },
                 new CSharpCompilationOptions(OutputKind.ConsoleApplication)
             );

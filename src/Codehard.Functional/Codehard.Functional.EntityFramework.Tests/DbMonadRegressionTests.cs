@@ -65,6 +65,39 @@ public sealed class DbMonadRegressionTests : IAsyncLifetime
         Assert.Equal(0, result);
     }
 
+    [Theory]
+    [InlineData(false, 42, 1)]
+    [InlineData(true, -1, 0)]
+    public async Task MemoApplyOnlyForcesTheArgumentAfterSuccess(bool fail, int expected, int calls)
+    {
+        var evaluated = 0;
+        var argument = memoK<Database, int>(() =>
+        {
+            evaluated++;
+            return Database.Pure(41);
+        });
+        var function = fail
+            ? Database.Fail<Func<int, int>>(Error.New("rejected"))
+            : Database.Pure<Func<int, int>>(x => x + 1);
+
+        var program = Database.Apply(function, argument).As() | Database.Pure(-1).As();
+        Assert.Equal(0, evaluated);
+        Assert.Equal(expected, await program.Run(db).RunAsync());
+        Assert.Equal(calls, evaluated);
+    }
+
+    [Fact]
+    public async Task RecurUsesTheSameContextForEveryStepWithoutGrowingTheStack()
+    {
+        var loop = Database.Recur<int, int>(0, n => Database.Asks(ctx =>
+        {
+            Assert.Same(db, ctx);
+            return n < 10_000 ? Next.Loop<int, int>(n + 1) : Next.Done<int, int>(n);
+        }));
+
+        Assert.Equal(10_000, await loop.Run(db).RunAsync());
+    }
+
     [Fact]
     public async Task SaveForwardsTheRuntimeToken()
     {
