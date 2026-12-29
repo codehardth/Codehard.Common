@@ -59,8 +59,43 @@ var missing = await query.ToListAsync();
 - Use the existing EF.Functions string helpers for Option<string>.
 - Filter and sort before projecting the Option itself. A final
   `Select(x => x.Score)` reads the scalar and constructs Option on the client.
-  Filtering and sorting remain in SQL. Arbitrary chains of Map and Bind,
-  grouping by the wrapper, and custom comparers are outside this implementation.
+  Filtering and sorting remain in SQL.
+
+## Composing queries
+
+Use inline lambdas that the database provider can translate. Map (or Select)
+transforms a present value. Filter (or Where) keeps it only when the predicate
+holds. Bind flattens a selector returning another Option. Missing input stays
+missing, even when a selector ignores its input or returns zero.
+
+```csharp
+var positiveScores = db.Customers
+    .Where(x => x.Score.Filter(n => n > 0).Map(n => n + 1).Exists(n => n >= 10))
+    .Select(x => x.Score.Map(n => n * 0.1m).IfNone(0m));
+
+var nextScores = db.Customers.Select(x =>
+    x.Score.Bind(n => n > 0 ? Prelude.Some(n + 1) : Option<int>.None));
+```
+
+Bind supports another configured Option, a supported chain, a captured Option,
+a conditional expression, or an inline Some or Optional factory. With two
+configured fields, a two-source query expression uses SelectMany. Both inputs
+must be present for the result to be present.
+
+```csharp
+// Assume player.Score is Option<int> and player.Name is Option<string>.
+var totals = players.Select(player =>
+    (from score in player.Score
+     from name in player.Name
+     select score + name.Length).IfNone(-1));
+```
+
+The intermediate results use a single nullable scalar. Keep selectors pure
+and return non-null values from Map and Some. Use Bind to return None.
+Nested wrappers such as Option<Option<int>>, nullable value types inside
+Option, arbitrary compiled delegates, grouping by the wrapper and custom
+comparers are outside this implementation. Long chains can repeat CASE
+expressions. Check ToQueryString() on the target provider for hot queries.
 
 ## Compatibility and migration
 

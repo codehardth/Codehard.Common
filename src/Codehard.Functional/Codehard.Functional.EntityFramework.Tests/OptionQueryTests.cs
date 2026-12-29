@@ -131,6 +131,136 @@ public class OptionQueryTests : IDisposable
         Assert.Equal(new[] { 2, 3 }, query.OrderBy(id => id).ToArray());
     }
 
+    [Fact]
+    public async Task MapAndExistsFilterInSql()
+    {
+        var suffix = "bc";
+        var query = Rows.Where(x => x.Name.Map(s => s.ToLower()).Exists(s => s.EndsWith(suffix)))
+            .Select(x => x.Id);
+        Assert.Contains("lower(", query.ToQueryString().ToLowerInvariant());
+        Assert.Equal(3, await query.SingleAsync());
+        suffix = "x";
+        Assert.Empty(await query.ToListAsync());
+    }
+
+    [Fact]
+    public void DecimalMapAndIfNoneAreComputedInSql()
+    {
+        var query = Rows.OrderBy(x => x.Id).Select(x => x.Price.Map(p => p * 0.1m).IfNone(-1m));
+        Assert.Contains("COALESCE", query.ToQueryString());
+        Assert.Equal(new[] { -1m, 0m, 0.15m }, query.ToArray());
+    }
+
+    [Fact]
+    public void MapPreservesNoneAcrossTypeChangesAndConstantResults()
+    {
+        var query = Rows.OrderBy(x => x.Id).Select(x => x.Name.Map(s => s.Length).Map(n => n + 1));
+        Assert.Contains("length(", query.ToQueryString().ToLowerInvariant());
+        Assert.Equal(new[] { Option<int>.None, Option<int>.Some(1), Option<int>.Some(4) }, query.ToArray());
+        Assert.Equal(1, Rows.Single(x => x.Score.Map(n => 0).IsNone).Id);
+        Assert.Equal(2, Rows.Count(x => x.Score.Map(n => 0) == 0));
+    }
+
+    [Fact]
+    public void FilterKeepsSomeZeroAndCanShortCircuitAChain()
+    {
+        var query = Rows.Where(x => x.Score.Filter(n => n < 10).Map(n => n + 1).IsSome);
+        Assert.Equal(2, query.Single().Id);
+        Assert.Equal(2, Rows.Count(x => x.Score.Filter(n => n > 0).ForAll(n => n < 10)));
+        Assert.Equal(1, Rows.Count(x => x.Name.Where(s => s.Length > 0).Select(s => s.Length) == 3));
+    }
+
+    [Fact]
+    public void BindPropagatesNoneFromTheSourceAndFromTheSelector()
+    {
+        var query = Rows.OrderBy(x => x.Id)
+            .Select(x => x.Score.Bind(n => n == 0 ? Option<int>.None : Prelude.Some(n + 1)));
+        Assert.Contains("CASE", query.ToQueryString());
+        Assert.Equal(new[] { Option<int>.None, Option<int>.None, Option<int>.Some(43) }, query.ToArray());
+        Assert.Equal(2, Rows.Count(x => x.Score.Bind(n => Option<int>.Some(0)) == 0));
+    }
+
+    [Fact]
+    public void BindCanReadAnotherOptionAndReuseTheOuterParameter()
+    {
+        var query = Rows.Where(x => x.Score.Bind(n => x.Name.Map(s => n + s.Length)).Exists(sum => sum > 42));
+        Assert.Equal(3, query.Single().Id);
+        Assert.Equal(2, Rows.Single(x => x.Score.Bind(n => x.Name).IsSome && x.Name == "").Id);
+    }
+
+    [Fact]
+    public void CapturedBindBranchIsReadEveryTime()
+    {
+        Option<int> fallback = 7;
+        var query = Rows.OrderBy(x => x.Id)
+            .Select(x => x.Score.Bind(n => n > 0 ? Prelude.Some(n) : fallback).IfNone(-1));
+        Assert.Equal(new[] { -1, 7, 42 }, query.ToArray());
+        fallback = Option<int>.None;
+        Assert.Equal(new[] { -1, -1, 42 }, query.ToArray());
+    }
+
+    [Fact]
+    public void ChainedOptionsSupportSortingAndMatch()
+    {
+        var query = Rows.OrderBy(x => x.Score.Map(n => -n)).Select(x => x.Id);
+        Assert.Equal(new[] { 1, 3, 2 }, query.ToArray());
+        Assert.Equal(3, Rows.Single(x => x.Name.Map(s => s.Length).Match(n => n * 2, -1) == 6).Id);
+    }
+
+    [Fact]
+    public void QuerySyntaxRequiresBothOptionsToBePresent()
+    {
+        db.AddRange(new Sample(4, null, "ABC", null, null), new Sample(5, 42, null, null, null));
+        db.SaveChanges();
+        db.ChangeTracker.Clear();
+
+        var query = Rows.Where(x =>
+            (from score in x.Score
+             from name in x.Name
+             select score + name.Length).IsSome);
+        Assert.Equal(new[] { 2, 3 }, query.OrderBy(x => x.Id).Select(x => x.Id).ToArray());
+
+        var values = Rows.OrderBy(x => x.Id).Select(x =>
+            (from score in x.Score
+             from name in x.Name
+             select score + name.Length).IfNone(-1));
+        Assert.Contains("COALESCE", values.ToQueryString());
+        Assert.Equal(new[] { -1, 0, 45, -1, -1 }, values.ToArray());
+    }
+
+    [Fact]
+    public void OptionSelectAndMapProduceTheSameSqlAndResults()
+    {
+        var viaMap = Rows.Where(x => x.Name.Map(s => s.ToLower()).Exists(s => s.EndsWith("bc")))
+            .Select(x => x.Id);
+        var viaSelect = Rows.Where(x => x.Name.Select(s => s.ToLower()).Exists(s => s.EndsWith("bc")))
+            .Select(x => x.Id);
+        var viaWhere = Rows.Where(x => x.Name.Select(s => s.ToLower()).Where(s => s.EndsWith("bc")).IsSome)
+            .Select(x => x.Id);
+
+        Assert.Equal(viaMap.ToQueryString(), viaSelect.ToQueryString());
+        Assert.Equal(3, viaMap.Single());
+        Assert.Equal(3, viaSelect.Single());
+        Assert.Equal(3, viaWhere.Single());
+    }
+
+    [Fact]
+    public void FilterAndProjectInOneDatabaseQuery()
+    {
+        db.Add(new Sample(4, 0, "Test@CODEHARD.CO.TH", null, 100m));
+        db.SaveChanges();
+        db.ChangeTracker.Clear();
+        var query = Rows
+            .Where(x => x.Name.Map(email => email.ToLower()).Exists(s => s.EndsWith("@codehard.co.th")))
+            .Select(x => new { x.Id, Discount = x.Price.Map(p => p * 0.1m).IfNone(0m) });
+        var sql = query.ToQueryString();
+        Assert.Contains("lower(", sql.ToLowerInvariant());
+        Assert.Contains("COALESCE", sql);
+        var match = query.Single();
+        Assert.Equal(4, match.Id);
+        Assert.Equal(10m, match.Discount);
+    }
+
     private sealed class OptionsContext : Microsoft.EntityFrameworkCore.DbContext
     {
         protected override void OnConfiguring(DbContextOptionsBuilder options)
