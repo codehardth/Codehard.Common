@@ -5,7 +5,7 @@
         <Nullable>enable</Nullable>
         <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
         <PackageId>Codehard.DomainModel.Generator</PackageId>
-        <Version>4.0.0-preview.1</Version>
+        <Version>4.0.0-preview.2</Version>
         <Description>A domain-driven boilerplate generator.</Description>
         <PackageReleaseNotes>Targets .NET 10.</PackageReleaseNotes>
         <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
