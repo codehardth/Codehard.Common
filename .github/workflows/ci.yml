@@ -10,11 +10,11 @@ jobs:
       working-directory: ./src/Codehard.Functional
 
     steps:
-    - uses: actions/checkout@v2
-    - name: Setup .NET Core
-      uses: actions/setup-dotnet@v1
+    - uses: actions/checkout@v7
+    - name: Setup .NET 10
+      uses: actions/setup-dotnet@v6
       with:
-        dotnet-version: 8.0.x
+        dotnet-version: 10.0.x
     - name: Install dependencies
       working-directory: ${{env.working-directory}}
       run: dotnet restore
@@ -23,7 +23,7 @@ jobs:
       run: dotnet build Codehard.Functional.sln --configuration Release --no-restore /p:ContinuousIntegrationBuild=true
     - name: Unit Test
       working-directory: ${{env.working-directory}}
-      run: dotnet test Codehard.Functional.sln --no-restore --verbosity normal
+      run: dotnet test Codehard.Functional.sln --configuration Release --no-build --verbosity normal
 
   build-and-test-common:
     runs-on: ubuntu-latest
@@ -31,11 +31,11 @@ jobs:
       working-directory: ./src/Codehard.Common
 
     steps:
-    - uses: actions/checkout@v2
-    - name: Setup .NET Core
-      uses: actions/setup-dotnet@v1
+    - uses: actions/checkout@v7
+    - name: Setup .NET 10
+      uses: actions/setup-dotnet@v6
       with:
-        dotnet-version: 8.0.x
+        dotnet-version: 10.0.x
     - name: Install dependencies
       working-directory: ${{env.working-directory}}
       run: dotnet restore
@@ -44,7 +44,7 @@ jobs:
       run: dotnet build Codehard.Common.sln --configuration Release --no-restore /p:ContinuousIntegrationBuild=true
     - name: Unit Test
       working-directory: ${{env.working-directory}}
-      run: dotnet test Codehard.Common.sln --no-restore --verbosity normal
+      run: dotnet test Codehard.Common.sln --configuration Release --no-build --verbosity normal
 
   build-and-test-infra:
     runs-on: ubuntu-latest
@@ -52,11 +52,11 @@ jobs:
       working-directory: ./src/Codehard.Infrastructure
 
     steps:
-    - uses: actions/checkout@v2
-    - name: Setup .NET Core
-      uses: actions/setup-dotnet@v1
+    - uses: actions/checkout@v7
+    - name: Setup .NET 10
+      uses: actions/setup-dotnet@v6
       with:
-        dotnet-version: 8.0.x
+        dotnet-version: 10.0.x
     - name: Install dependencies
       working-directory: ${{env.working-directory}}
       run: dotnet restore
@@ -65,4 +65,4 @@ jobs:
       run: dotnet build Codehard.Infrastructure.sln --configuration Release --no-restore /p:ContinuousIntegrationBuild=true
     - name: Unit Test
       working-directory: ${{env.working-directory}}
-      run: dotnet test Codehard.Infrastructure.sln --no-restore --verbosity normal
+      run: dotnet test Codehard.Infrastructure.sln --configuration Release --no-build --verbosity normal
