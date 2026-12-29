@@ -51,16 +51,15 @@ public static class Prelude
     /// <returns></returns>
     public static Eff<Unit> IterParallel<A>(params Eff<A>[] effs)
     {
-        return
-            liftEff(async () => await Task.WhenAll(effs.Select(eff => eff.Run().AsTask())))
-                .Bind(fins =>
-                    fins.Any(f => f.IsFail)
-                        ? FailEff<Unit>(
-                            Error.Many(
-                                fins.Where(f => f.IsFail)
-                                    .Match(Succ: _ => Error.New(string.Empty), Fail: err => err)
-                                    .ToArray()))
-                        : unitEff);
+        Eff<Fin<A>[]> runAll = liftIO(env =>
+            Task.WhenAll(effs.Select(eff => eff.RunAsync(env))));
+
+        return runAll.Bind(results =>
+            results.Any(result => result.IsFail)
+                ? FailEff<Unit>(Error.Many(results.Where(result => result.IsFail)
+                    .Match(Succ: _ => Error.New(string.Empty), Fail: error => error)
+                    .ToArray()))
+                : unitEff);
     }
     
     /// <summary>

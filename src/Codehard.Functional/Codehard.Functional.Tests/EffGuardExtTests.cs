@@ -63,4 +63,15 @@ public class EffGuardExtTests
         // Assert
         Assert.False(fin.IsSucc);
     }
+
+    [Fact]
+    public void GuardNotNoneAcceptsNoArgumentAndPreservesExplicitError()
+    {
+        var missing = EffOption(() => (int?)null);
+        var error = Error.New("missing order");
+
+        Assert.Equal(7, EffOption(() => (int?)7).GuardNotNone().Run().ThrowIfFail());
+        Assert.True(missing.GuardNotNone().Run().IsFail);
+        Assert.True(missing.GuardNotNone(error).Run().Match(_ => false, e => e == error));
+    }
 }

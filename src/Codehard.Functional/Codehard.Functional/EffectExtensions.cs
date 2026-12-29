@@ -71,7 +71,7 @@ public static class EffectExtensions
                     : FailEff<(A, B, C)>(
                         errorMsgFunc(abc.Item1, abc.Item2, abc.Item3)));
     
-    public static Eff<A> GuardNotNone<A>(this Eff<Option<A>> ma, string? errorMsg = default)
+    public static Eff<A> GuardNotNone<A>(this Eff<Option<A>> ma, string? errorMsg)
         => ma.GuardNotNone(errorMsg == default ? default : Error.New(errorMsg));
     
     public static Eff<A> GuardNotNone<A>(this Eff<Option<A>> ma, Error? error = default)

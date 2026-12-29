@@ -1,9 +1,6 @@
 using System.Net;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.Mvc.Infrastructure;
-using Moq;
 using static LanguageExt.Prelude;
 
 namespace Codehard.Functional.AspNetCore.Tests;
@@ -14,56 +11,21 @@ public class ControllerExtensionTests
     [InlineData(HttpStatusCode.OK, "FailSuccessfully")]
     [InlineData(HttpStatusCode.NotFound, "Err404")]
     [InlineData(HttpStatusCode.InternalServerError, "Err500")]
-    public async Task WhenRunToResultWithFail_ShouldLogAndReturnCorrespondingHttpHeader(
-        HttpStatusCode expectedStatusCode,
-        string expectedData)
+    public async Task FailedEffectWritesStatusErrorCodeAndTraceId(
+        HttpStatusCode expectedStatusCode, string errorCode)
     {
-        // Arrange
-        var eff =
-            liftEff(async () => await ValueTask.FromException<int>(new Exception("Something went wrong")));
+        var eff = liftEff(async () => await ValueTask.FromException<int>(new Exception("Something went wrong")));
+        var http = new DefaultHttpContext { TraceIdentifier = "test-trace" };
+        using var body = new MemoryStream();
+        http.Response.Body = body;
 
-        var actionContextMock = new Mock<ActionContext>();
-        var httpContextMock = new Mock<HttpContext>();
-        var httpResponseMock = new Mock<HttpResponse>();
-        var httpRequestMock = new Mock<HttpRequest>();
-        var serviceProviderMock = new Mock<IServiceProvider>();
-        var actionResultExecutorMock = new Mock<IActionResultExecutor<ObjectResult>>();
-        
-        var headerDictionary = new HeaderDictionary(); 
-        
-        httpContextMock
-            .SetupGet(hc => hc.RequestServices)
-            .Returns(() => serviceProviderMock.Object);
+        var result = await eff.MapFailToHttpResultError(expectedStatusCode, errorCode).RunToResultAsync();
+        await result.ExecuteResultAsync(new ActionContext { HttpContext = http });
 
-        httpResponseMock
-            .SetupGet(hr => hr.Headers)
-            .Returns(() => headerDictionary);
-
-        httpContextMock
-            .SetupGet(hc => hc.Response)
-            .Returns(() => httpResponseMock.Object);
-        
-        httpContextMock
-            .SetupGet(hc => hc.Request)
-            .Returns(() => httpRequestMock.Object);
-        
-        actionContextMock.Object.HttpContext = httpContextMock.Object;
-
-        serviceProviderMock
-            .Setup(sp => sp.GetService(typeof(IActionResultExecutor<ObjectResult>)))
-            .Returns(actionResultExecutorMock.Object);
-        
-        // Act
-        var actionResult =
-            await eff
-                .MapFailToHttpResultError(expectedStatusCode, expectedData)
-                .RunToResultAsync();
-        
-        await actionResult.ExecuteResultAsync(actionContextMock.Object);
-        
-        httpResponseMock.VerifySet(hr => hr.StatusCode = (int)expectedStatusCode, Times.Once());
-        
-        Assert.IsType<ErrorWrapperActionResult>(actionResult);
-        Assert.Equal(expectedData, headerDictionary["x-error-code"]);
+        Assert.IsType<ErrorWrapperActionResult>(result);
+        Assert.Equal((int)expectedStatusCode, http.Response.StatusCode);
+        Assert.Equal(errorCode, http.Response.Headers["x-error-code"]);
+        Assert.Equal(http.TraceIdentifier, http.Response.Headers["x-trace-id"]);
+        Assert.Equal(http.TraceIdentifier, System.Text.Encoding.UTF8.GetString(body.ToArray()));
     }
 }
