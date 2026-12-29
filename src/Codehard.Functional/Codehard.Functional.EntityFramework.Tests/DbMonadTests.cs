@@ -30,21 +30,16 @@ static class Repository<TContext, TEntity>
     where TContext : DbContext
     where TEntity : class
 {
-    public static K<Db, List<TEntity>> List()
-        => from ctx in Db.Ctx<TContext>()
-            from ps in ctx.Set<TEntity>().ToListAsync().ToDb()
-            select ps;
+    public static Db<TContext, List<TEntity>> List() =>
+        Db<TContext>.LiftAsync((ctx, ct) => ctx.Set<TEntity>().ToListAsync(ct));
 
-    public static K<Db, EntityEntry<TEntity>> Add(TEntity entity)
-        => from ctx in Db.Ctx<TContext>()
-            from entry in ctx.AddAsync(entity).ToDb()
-            select entry;
+    public static Db<TContext, EntityEntry<TEntity>> Add(TEntity entity) =>
+        Db<TContext>.LiftValueTask((ctx, ct) => ctx.AddAsync(entity, ct));
 
-    public static K<Db, TEntity> Get(object id)
-        => from ctx in Db.Ctx<TContext>()
-            from p in liftIO(async () => await ctx.Set<TEntity>().FindAsync(id))
-            from _ in guard(notnull(p), DbError.NotFound)
-            select p;
+    public static K<Db<TContext>, TEntity> Get(object id) =>
+        from entity in Db<TContext>.LiftValueTask((ctx, ct) => ctx.Set<TEntity>().FindAsync([id], ct))
+        from _ in guard(notnull(entity), DbError.NotFound)
+        select entity!;
 }
 
 public class DbMonadTests
@@ -57,12 +52,13 @@ public class DbMonadTests
     }
 
     [Fact]
-    public async Task ShouldRunSuccessfully()
+    public async Task GetThenAddAndSavePersistsBothEntities()
     {
         // Arrange
         var assembly = Assembly.GetExecutingAssembly();
+        await using var connection = CreateInMemoryDatabase();
         var options = new DbContextOptionsBuilder<TestDbContext>()
-                      .UseSqlite(CreateInMemoryDatabase())
+                      .UseSqlite(connection)
                       .Options;
 
         await using var context = new TestDbContext(
@@ -79,24 +75,22 @@ public class DbMonadTests
         context.Set<EntityA>().Add(entity);
         await context.SaveChangesAsync();
 
-        // Act
-
-        var env = new DbEnv(context);
-
+        var newId = Guid.NewGuid();
         var workflow =
-            from entityA in EntityARepo.Get(entityId)
-            from entityB in EntityARepo.Add(new EntityA
-            {
-                Id = Guid.NewGuid()
-            })
-            let compare = entityA.Id == entityB.Entity.Id
-            from save in Db.Save()
-            select compare;
+            from original in EntityARepo.Get(entityId)
+            from added in EntityARepo.Add(new EntityA { Id = newId })
+            from saved in Db<TestDbContext>.Save()
+            select (original.Id, added.Entity.Id);
 
-        var res = workflow.Run().Run(env);
+        var io = workflow.Run(context);
+        Assert.False(context.ChangeTracker.HasChanges());
+        Assert.Equal((entityId, newId), await io.RunAsync());
 
-        var x = await res.RunAsync();
-
-        // Assert
+        await using var fresh = new TestDbContext(
+            options,
+            builder => builder.ApplyConfigurationsFromAssemblyFor<TestDbContext>(assembly));
+        var rows = await EntityARepo.List().Run(fresh).RunAsync();
+        Assert.Equal(2, rows.Count);
+        Assert.Contains(rows, row => row.Id == newId);
     }
 }

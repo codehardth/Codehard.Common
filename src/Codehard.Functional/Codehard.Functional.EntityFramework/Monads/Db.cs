@@ -6,93 +6,122 @@ using static LanguageExt.Prelude;
 
 namespace Codehard.Functional.EntityFramework.Monads;
 
-public record DbEnv(DbContext Context);
-
-public record Db<A>(ReaderT<DbEnv, IO, A> RunDb) : K<Db, A>
+/// <summary>A deferred database computation requiring a specific EF Core context.</summary>
+/// <remarks>
+/// The caller owns the context and its transaction. Recovering from a failure does not undo
+/// tracked changes or earlier saves. Discard a failed unit of work before retrying it.
+/// </remarks>
+public sealed record Db<TContext, A>(ReaderT<TContext, IO, A> RunDb) : K<Db<TContext>, A>
+    where TContext : DbContext
 {
-    public Db<B> Select<B>(Func<A, B> m) => this.Kind().Select(m).As();
+    /// <summary>Project the result of a successful computation.</summary>
+    public Db<TContext, B> Select<B>(Func<A, B> map) =>
+        Db<TContext>.Map(map, this).As();
 
-    public Db<C> SelectMany<B, C>(Func<A, K<Db, B>> b, Func<A, B, C> p) => this.Kind().SelectMany(b, p).As();
+    /// <summary>Sequence the next operation after a successful result.</summary>
+    public Db<TContext, C> SelectMany<B, C>(
+        Func<A, K<Db<TContext>, B>> bind, Func<A, B, C> project) =>
+        this.Kind().SelectMany(bind, project).As();
 
-    public Db<C> SelectMany<B, C>(Func<A, K<IO, B>> b, Func<A, B, C> p) => this.Kind().SelectMany(b, p).As();
+    /// <summary>Sequence the next operation after a successful result.</summary>
+    public Db<TContext, C> SelectMany<B, C>(Func<A, K<IO, B>> bind, Func<A, B, C> project) =>
+        this.Kind().SelectMany(bind, project).As();
 
-    public static Db<A> operator |(Db<A> ma, Db<A> mb) =>
+    /// <summary>Use the right side to handle a failure of the left side.</summary>
+    public static Db<TContext, A> operator |(Db<TContext, A> ma, Db<TContext, A> mb) =>
         ma.Catch(mb).As();
 
-    public static Db<A> operator |(Db<A> ma, CatchM<Error, Db, A> mb) =>
+    /// <summary>Use the right side to handle a failure of the left side.</summary>
+    public static Db<TContext, A> operator |(Db<TContext, A> ma, CatchM<Error, Db<TContext>, A> mb) =>
         ma.Catch(mb).As();
 
-    public static Db<A> operator |(Db<A> ma, Pure<A> mb) =>
+    /// <summary>Use the right side to handle a failure of the left side.</summary>
+    public static Db<TContext, A> operator |(Db<TContext, A> ma, Pure<A> mb) =>
         ma.Catch(mb).As();
 
-    public static Db<A> operator |(Db<A> ma, Error mb) =>
+    /// <summary>Use the right side to handle a failure of the left side.</summary>
+    public static Db<TContext, A> operator |(Db<TContext, A> ma, Error mb) =>
         ma.Catch(mb).As();
 }
 
-public abstract partial class Db : Monad<Db>, Readable<Db, DbEnv>, Fallible<Db>
+/// <summary>Sequential operations on a caller-supplied context.</summary>
+public abstract class Db<TContext> :
+    Monad<Db<TContext>>, Readable<Db<TContext>, TContext>, Fallible<Db<TContext>>
+    where TContext : DbContext
 {
-    public static K<Db, B> Map<A, B>(Func<A, B> mapFunc, K<Db, A> db)
-        => new Db<B>(db.As().RunDb.Map(mapFunc).As());
+    /// <summary>Transform a successful result.</summary>
+    public static K<Db<TContext>, B> Map<A, B>(Func<A, B> map, K<Db<TContext>, A> db) =>
+        new Db<TContext, B>(db.As().RunDb.Map(map));
 
-    public static K<Db, A> Pure<A>(A value)
-        => new Db<A>(ReaderT<DbEnv, IO, A>.Pure(value));
+    /// <summary>Return a value without touching the database.</summary>
+    public static K<Db<TContext>, A> Pure<A>(A value) =>
+        new Db<TContext, A>(ReaderT<TContext, IO, A>.Pure(value));
 
-    public static K<Db, B> Apply<A, B>(K<Db, Func<A, B>> applyFunc, K<Db, A> db)
-        => new Db<B>(applyFunc.As().RunDb.Apply(db.As().RunDb));
+    /// <summary>Run the function computation first, then the argument on the same context.</summary>
+    public static K<Db<TContext>, B> Apply<A, B>(
+        K<Db<TContext>, Func<A, B>> function, K<Db<TContext>, A> db) =>
+        Bind(function, f => Map(f, db));
 
-    public static K<Db, B> Bind<A, B>(K<Db, A> db, Func<A, K<Db, B>> bindFunc)
-        => new Db<B>(db.Run().Bind(x => bindFunc(x).Run()).As());
+    /// <summary>Sequence computations using the same context, stopping at the first failure.</summary>
+    public static K<Db<TContext>, B> Bind<A, B>(
+        K<Db<TContext>, A> db, Func<A, K<Db<TContext>, B>> bind) =>
+        new Db<TContext, B>(db.As().RunDb.Bind(a => bind(a).As().RunDb));
 
-    public static K<Db, A> Asks<A>(Func<DbEnv, A> f)
-        => new Db<A>(ReaderT.asks<IO, A, DbEnv>(f));
+    /// <summary>Read from the context when the IO executes.</summary>
+    public static K<Db<TContext>, A> Asks<A>(Func<TContext, A> f) =>
+        new Db<TContext, A>(new(ctx => IO<A>.Lift(() => f(ctx))));
 
-    public static K<Db, A> Local<A>(Func<DbEnv, DbEnv> f, K<Db, A> db)
-        => new Db<A>(ReaderT.local(f, db.Run().As()));
+    /// <summary>Use a different context only for the supplied computation.</summary>
+    public static K<Db<TContext>, A> Local<A>(Func<TContext, TContext> f, K<Db<TContext>, A> db) =>
+        Bind(Asks(f), ctx => Lift(db.Run(ctx)));
 
-    public static K<Db, A> LiftIO<A>(IO<A> ma)
-        => new Db<A>(ReaderT.liftIO<DbEnv, IO, A>(ma));
+    /// <summary>Embed an IO operation into the database workflow.</summary>
+    public static K<Db<TContext>, A> LiftIO<A>(IO<A> io) => Lift(io);
 
-    public static Db<A> Lift<A>(IO<A> io)
-        => new(ReaderT<DbEnv, IO, A>.LiftIO(io).As());
+    /// <summary>Capture the current context in a deferred IO operation.</summary>
+    public static K<Db<TContext>, IO<A>> ToIO<A>(K<Db<TContext>, A> db) =>
+        Asks(ctx => db.Run(ctx));
 
-    public static Db<DbEnv> Ask()
-        => Readable.ask<Db, DbEnv>().As();
+    /// <summary>Transform the IO operation while preserving its context.</summary>
+    public static K<Db<TContext>, B> MapIO<A, B>(K<Db<TContext>, A> db, Func<IO<A>, IO<B>> map) =>
+        Bind(ToIO(db), io => Lift(map(io)));
 
-    public static Db<Context> Ctx<Context>()
-        where Context : DbContext
-        => from env in Ask()
-            select (Context)env.Context;
+    /// <summary>Embed an IO operation into a concrete database computation.</summary>
+    public static Db<TContext, A> Lift<A>(IO<A> io) =>
+        new(ReaderT<TContext, IO, A>.LiftIO(io));
 
-    public static Db<Unit> Save() =>
-        from env in Ask()
-        from _ in liftIO(() => env.Context.SaveChangesAsync())
-        select unit;
+    /// <summary>Read the current context.</summary>
+    public static Db<TContext, TContext> Ask() => Asks(ctx => ctx).As();
 
-    public static K<Db, A> Fail<A>(Error error) =>
-        Lift(IO.fail<A>(error));
+    /// <summary>Create a fresh Task on every execution using the current context and IO token.</summary>
+    public static Db<TContext, A> LiftAsync<A>(Func<TContext, CancellationToken, Task<A>> operation) =>
+        new(new(ctx => liftIO(io => operation(ctx, io.Token))));
 
-    public static K<Db, A> Catch<A>(K<Db, A> fa, Func<Error, bool> Predicate, Func<Error, K<Db, A>> Fail) =>
-        Ask().Bind(env =>
-            fa.MapIO(io =>
-                io.Catch(
-                    Predicate,
-                    e => Fail(e).Run(env))));
+    /// <summary>Create and consume a fresh ValueTask once per execution.</summary>
+    public static Db<TContext, A> LiftValueTask<A>(Func<TContext, CancellationToken, ValueTask<A>> operation) =>
+        new(new(ctx => liftIO(async io => await operation(ctx, io.Token))));
+
+    /// <summary>Save all pending changes on this context, including any tracked before the workflow.</summary>
+    public static Db<TContext, Unit> Save() =>
+        LiftAsync((ctx, token) => ctx.SaveChangesAsync(token)).Select(_ => unit);
+
+    /// <summary>Stop the workflow with an error.</summary>
+    public static K<Db<TContext>, A> Fail<A>(Error error) => Lift(IO.fail<A>(error));
+
+    /// <summary>Recover matching errors using the same context and its existing tracked state.</summary>
+    public static K<Db<TContext>, A> Catch<A>(
+        K<Db<TContext>, A> db, Func<Error, bool> predicate, Func<Error, K<Db<TContext>, A>> handler) =>
+        new Db<TContext, A>(new(ctx => db.Run(ctx).Catch(predicate, error => handler(error).Run(ctx))));
 }
 
+/// <summary>Conversions and execution for typed database workflows.</summary>
 public static class DbExtensions
 {
-    public static Db<A> As<A>(this K<Db, A> kind)
-        => (Db<A>)kind;
+    /// <summary>Recover the concrete computation from its higher-kinded representation.</summary>
+    public static Db<TContext, A> As<TContext, A>(this K<Db<TContext>, A> db)
+        where TContext : DbContext => (Db<TContext, A>)db;
 
-    public static K<ReaderT<DbEnv, IO>, A> Run<A>(this K<Db, A> db)
-        => db.As().RunDb;
-
-    public static IO<A> Run<A>(this K<Db, A> db, DbEnv env)
-        => db.Run().Run(env).As();
-
-    public static Db<A> ToDb<A>(this ValueTask<A> task)
-        => Db.Lift(liftIO(async () => await task));
-
-    public static Db<A> ToDb<A>(this Task<A> task)
-        => Db.Lift(liftIO(() => task));
+    /// <summary>Supply the context. The returned IO runs when Run or RunAsync is called.</summary>
+    public static IO<A> Run<TContext, A>(this K<Db<TContext>, A> db, TContext context)
+        where TContext : DbContext => db.As().RunDb.Run(context).As();
 }
