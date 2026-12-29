@@ -203,7 +203,7 @@ public class NonTrackingEntitiesChangedUpdateTests
         // Act
         var modifiedEntity = newEntity.UpdateScalar("new text");
         
-        context.UpdateIfChanged(newEntity, modifiedEntity);
+        context.ApplyScalarChanges(newEntity, modifiedEntity);
         context.SaveChanges();
         context.Entry(newEntity).State = EntityState.Detached;
         context.ChangeTracker.Clear();
@@ -253,9 +253,9 @@ public class NonTrackingEntitiesChangedUpdateTests
                 ImmutableEntityB.Create("text of B2"),
             });
         
-        context.UpdateIfChanged(newEntity, modifiedEntity);
+        var tracked = context.ImmAs.Include(a => a.Bs).Single(a => a.Id == newEntity.Id);
+        context.Entry(tracked).Collection(a => a.Bs).ReplaceChildren(modifiedEntity.Bs);
         context.SaveChanges();
-        context.Entry(newEntity).State = EntityState.Detached;
         context.ChangeTracker.Clear();
 
         // Assert
@@ -302,9 +302,9 @@ public class NonTrackingEntitiesChangedUpdateTests
         var modifiedEntity = newEntity.ModifyItemInCollection(
             "text of B2", 0);
         
-        context.UpdateIfChanged(newEntity, modifiedEntity);
+        var tracked = context.ImmAs.Include(a => a.Bs).Single(a => a.Id == newEntity.Id);
+        context.Entry(tracked).Collection(a => a.Bs).ReplaceChildren(modifiedEntity.Bs);
         context.SaveChanges();
-        context.Entry(newEntity).State = EntityState.Detached;
         context.ChangeTracker.Clear();
 
         // Assert
