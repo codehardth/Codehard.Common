@@ -8,13 +8,14 @@ namespace Codehard.Infrastructure.EntityFramework.Extensions;
 public static class ChangeTrackingExtensions
 {
     /// <summary>
-    /// Applies complete scalar values (including foreign keys) for the same entity.
-    /// A tracked original is updated in place. For two detached snapshots only the
-    /// modified root is tracked, with the original as its concurrency baseline.
+    /// Applies scalar values, complex properties and owned references for the same entity.
+    /// A tracked original is updated in place. For two detached snapshots the modified
+    /// root and its owned references are tracked against the original baseline.
     /// </summary>
     /// <remarks>
     /// Use Add for new graphs and Remove for deletes. For successive edits pass the
-    /// returned entry's Entity as the original. Collections require explicit replacement.
+    /// returned entry's Entity as the original. Supply complete value snapshots. Null clears
+    /// an optional owned reference or complex value. Collections require explicit replacement.
     /// </remarks>
     public static EntityEntry<TEntity> ApplyScalarChanges<TEntity>(
         this DbContext context, TEntity original, TEntity modified)
@@ -35,7 +36,7 @@ public static class ChangeTrackingExtensions
 
         if (before.State != EntityState.Detached)
         {
-            before.CurrentValues.SetValues(modified);
+            ApplyValues(before, after);
             return before;
         }
 
@@ -47,12 +48,24 @@ public static class ChangeTrackingExtensions
 
         if (after.State == EntityState.Detached)
         {
-            if (before.Metadata.GetProperties().Any(p => p.IsShadowProperty() && p.IsConcurrencyToken))
+            if (HasShadowConcurrencyToken(before.Metadata))
                 throw new NotSupportedException("Shadow concurrency tokens require a tracked original.");
 
-            // Setting State on one entry avoids traversing a shallow record copy's navigations.
-            after.State = EntityState.Unchanged;
+            // EF needs the original presence of optional objects as well as their values.
+            // Keep the supplied modified root as the tracked instance for repeated edits.
+            EntityEntry? desired = null;
+            if (OwnedReferences(before.Metadata).Any() || before.Metadata.GetComplexProperties().Any())
+            {
+                desired = context.Entry(after.CurrentValues.ToObject());
+                CopyOwnedReferences(desired, after);
+                CopyComplexProperties(after, before);
+                CopyOwnedReferences(after, before);
+            }
+
+            TrackSnapshot(after, EntityState.Unchanged);
             after.OriginalValues.SetValues(original);
+            if (desired != null)
+                ApplyValues(after, desired);
         }
 
         return after;
@@ -61,7 +74,8 @@ public static class ChangeTrackingExtensions
     /// <summary>
     /// Reconciles a fully loaded one-to-many collection with a complete desired snapshot.
     /// Matches use the mapped primary key. Missing children are unlinked according to EF's
-    /// relationship rules. New children are inserted as scalar copies, without nested graphs.
+    /// relationship rules. Both matched and inserted children include complex properties and
+    /// owned references. Other navigations are not traversed.
     /// </summary>
     /// <remarks>
     /// Use an unfiltered Include or explicit Load on a tracked parent. The selected parent
@@ -128,16 +142,8 @@ public static class ChangeTrackingExtensions
             additions.Add(child);
         }
 
-        var properties = type.GetProperties()
-            .Where(p => !p.IsShadowProperty() && !p.IsKey() && !fk.Properties.Contains(p))
-            .ToArray();
-
         foreach (var (entry, values) in updates)
-        {
-            if (!ReferenceEquals(entry.Entity, values))
-                entry.CurrentValues.SetValues(properties.ToDictionary(
-                    p => p.Name, p => p.GetGetter().GetClrValue(values)));
-        }
+            ApplyValues(entry, context.Entry(values), fk);
 
         // Let the relationship configuration determine unlink vs. orphan deletion.
         if (remaining.Count > 0)
@@ -154,13 +160,85 @@ public static class ChangeTrackingExtensions
 
         foreach (var child in additions)
         {
-            var copy = context.Entry(child).CurrentValues.ToObject();
-            var entry = context.Entry(copy);
+            var source = context.Entry(child);
+            var entry = context.Entry(source.CurrentValues.ToObject());
             for (var i = 0; i < fk.Properties.Count; i++)
                 entry.Property(fk.Properties[i]).CurrentValue = parentKey[i];
 
             // Explicit Added also handles client-assigned Guid keys. EF fixes up the inverse.
-            entry.State = EntityState.Added;
+            CopyOwnedReferences(entry, source);
+            TrackSnapshot(entry, EntityState.Added);
+        }
+    }
+
+    private static IEnumerable<INavigation> OwnedReferences(IEntityType type) =>
+        type.GetNavigations().Where(n => n.ForeignKey.IsOwnership && !n.IsOnDependent && !n.IsCollection);
+
+    private static bool HasShadowConcurrencyToken(IEntityType type) =>
+        type.GetProperties().Any(p => p.IsShadowProperty() && p.IsConcurrencyToken)
+        || OwnedReferences(type).Any(n => HasShadowConcurrencyToken(n.TargetEntityType));
+
+    // Walk only owner-to-dependent references. Attaching the full graph would also
+    // bring ordinary navigations shared by shallow record copies into the tracker.
+    private static void TrackSnapshot(EntityEntry entry, EntityState state)
+    {
+        entry.State = state;
+        foreach (var navigation in OwnedReferences(entry.Metadata))
+            if (entry.Reference(navigation).TargetEntry is { } owned)
+                TrackSnapshot(owned, state);
+    }
+
+    private static void CopyOwnedReferences(EntityEntry target, EntityEntry source)
+    {
+        foreach (var navigation in OwnedReferences(target.Metadata))
+        {
+            var desired = source.Reference(navigation).TargetEntry;
+            var reference = target.Reference(navigation);
+            reference.CurrentValue = desired?.CurrentValues.ToObject();
+            if (desired != null)
+                CopyOwnedReferences(reference.TargetEntry!, desired);
+        }
+    }
+
+    private static void CopyComplexProperties(EntityEntry target, EntityEntry source)
+    {
+        // Assign whole complex values so nested members with identical names and
+        // optional null transitions do not rely on a flattened scalar dictionary.
+        foreach (var complex in target.Metadata.GetComplexProperties())
+            target.ComplexProperty(complex.Name).CurrentValue = source.ComplexProperty(complex.Name).CurrentValue;
+    }
+
+    private static void ApplyValues(EntityEntry target, EntityEntry source, IForeignKey? owner = null)
+    {
+        if (ReferenceEquals(target.Entity, source.Entity))
+            return;
+
+        foreach (var property in target.Metadata.GetProperties())
+        {
+            if (property.IsShadowProperty() || property.IsKey() || owner?.Properties.Contains(property) == true)
+                continue;
+
+            target.Property(property).CurrentValue = source.Property(property).CurrentValue;
+        }
+
+        CopyComplexProperties(target, source);
+        foreach (var navigation in OwnedReferences(target.Metadata))
+        {
+            var reference = target.Reference(navigation);
+            var desired = source.Reference(navigation).TargetEntry;
+            if (desired == null)
+            {
+                reference.CurrentValue = null;
+            }
+            else if (reference.TargetEntry is { } existing)
+            {
+                ApplyValues(existing, desired, navigation.ForeignKey);
+            }
+            else
+            {
+                reference.CurrentValue = desired.CurrentValues.ToObject();
+                ApplyValues(reference.TargetEntry!, desired, navigation.ForeignKey);
+            }
         }
     }
 

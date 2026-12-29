@@ -6,13 +6,13 @@ Choose the operation explicitly. All examples defer persistence to `SaveChangesA
 | Intent | Operation |
 | --- | --- |
 | Insert an entirely new graph | `db.Add(root)` |
-| Change mapped scalar values | `db.ApplyScalarChanges(before, after)` |
+| Change scalars, complex properties and owned references | `db.ApplyScalarChanges(before, after)` |
 | Replace one complete child collection | `db.Entry(parent).Collection(x => x.Lines).ReplaceChildren(lines)` |
 | Delete an existing root | `db.Remove(root)` |
 
 Use FK values or tracked references for existing related entities when inserting a graph.
 
-## Detached scalar edit
+## Detached record edit
 
 ```csharp
 var before = await db.Orders.AsNoTracking().SingleAsync(x => x.Id == id);
@@ -23,15 +23,40 @@ await db.SaveChangesAsync();
 ```
 
 Use a short-lived context with no other instance for that key. EF tracks the modified
-root and uses the original values as the baseline, including mapped concurrency tokens.
-No second query is needed. The detached original stays unchanged. This is a complete
-scalar snapshot, including foreign keys. Do not pass a partially populated DTO.
-Omitted navigations do not request deletions.
+root and its owned references and uses the original values as the baseline, including mapped concurrency tokens.
+No second query is needed. The detached original stays unchanged. Supply complete snapshots, including foreign keys,
+complex values and owned references. Do not pass a partially populated DTO.
+Ordinary reference and collection navigations are not traversed.
 
 If the original is already tracked, EF copies the new values onto that instance.
 Use `entry.Entity` as the original for subsequent edits in the same unit of work.
 EF can change tracked instances during relationship fix-up and key generation.
 A C# record copy is shallow, so avoid mutating shared lists in domain code.
+
+## Owned references and complex properties
+
+Both operations apply EF complex values and nested `OwnsOne` references, including
+`Money` mapped by `MapMoneyPropertiesToOwnedEntity()`. No mapping change is needed.
+
+```csharp
+var before = await db.Products.AsNoTracking().SingleAsync(p => p.Id == id);
+var after = before with
+{
+    Price = new Money(150m, Currency.Thb),
+    Details = before.Details with { Color = "blue" },
+    Discount = null
+};
+
+db.ApplyScalarChanges(before, after);
+await db.SaveChangesAsync();
+```
+
+Here `Price` and `Discount` are owned references and `Details` is a complex property.
+**Null explicitly clears an optional owned reference or complex property.** Load
+all owned values before editing, including any excluded by query options. Use a
+tracked original for shadow concurrency tokens. EF keeps existing owned entries
+and their original values for concurrency checks. Use immutable complex values
+because assigning them can share references between records.
 
 ## Change a parent and replace its lines
 
@@ -62,10 +87,11 @@ await db.SaveChangesAsync();
   key also requests an insert, so only pass trusted IDs for new rows.
 - The selected parent supplies the relationship FK. An explicit conflicting FK
   fails. Supply identifying FKs that form part of a composite primary key.
-- New children are scalar copies. Read generated IDs from the tracked graph
-  after saving. Existing children retain their tracked concurrency baseline.
+- New children are copies including complex properties and owned references.
+  Read generated IDs from the tracked graph after saving. Existing children retain
+  their tracked concurrency baseline and parent FK.
 - Use a mutable collection. Configure sets with `ReferenceEqualityComparer.Instance`.
   Call once per collection per save. Order is not persisted unless modeled as a scalar.
-- The operation covers one ordinary one-to-many relationship. Nested graphs,
-  owned collections, skip navigations and shadow primary keys are outside its scope.
-  Use a tracked original for shadow concurrency tokens.
+- The operation covers one ordinary one-to-many relationship. Reconcile other
+  ordinary relationships separately. Owned collections (`OwnsMany`), skip
+  navigations and shadow primary keys are outside its scope.
