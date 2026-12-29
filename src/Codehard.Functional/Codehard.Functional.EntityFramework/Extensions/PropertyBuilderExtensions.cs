@@ -9,6 +9,8 @@ namespace Microsoft.EntityFrameworkCore;
 
 public static class OptionPropertyBuilderExtensions
 {
+    internal const string OptionFieldPrefix = "Codehard:OptionField:";
+
     /// <summary>
     /// Configure a property of <see cref="Option{TEntity}"/> using a backing field.
     /// </summary>
@@ -51,10 +53,16 @@ public static class OptionPropertyBuilderExtensions
             throw new Exception($"Unable to find backing field '{backingField}' in {property.DeclaringType}.");
         }
 
-        var entityType = property.DeclaringType!;
-        var cacheKey = (entityType, propertyName);
+        var valueType = propertyType.GetGenericArguments()[0];
+        var columnType = valueType.IsValueType
+            ? typeof(Nullable<>).MakeGenericType(valueType)
+            : valueType;
+        if (backingFieldInfo.FieldType != columnType)
+        {
+            throw new ArgumentException($"Field '{backingField}' must have type {columnType}.", nameof(backingField));
+        }
 
-        ConfigurationCache.BackingField[cacheKey] = backingField;
+        builder.HasAnnotation(OptionFieldPrefix + propertyName, backingField);
 
         builder.Ignore(propertyName);
 

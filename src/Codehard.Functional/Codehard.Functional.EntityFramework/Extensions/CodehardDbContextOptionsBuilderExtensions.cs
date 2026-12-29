@@ -1,10 +1,15 @@
-﻿using Codehard.Functional.EntityFramework.Interceptors;
+using Codehard.Functional.EntityFramework.Interceptors;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 
-// ReSharper disable once CheckNamespace
 namespace Microsoft.EntityFrameworkCore;
 
 public static class CodehardDbContextOptionsBuilderExtensions
 {
+    /// <summary>Call after UseSqlite, UseSqlServer or the equivalent provider configuration.</summary>
     public static DbContextOptionsBuilder AddOptionalTranslator(this DbContextOptionsBuilder optionsBuilder)
-        => optionsBuilder.AddInterceptors(new OptionalTranslatorExpressionInterceptor());
+    {
+        ((IDbContextOptionsBuilderInfrastructure)optionsBuilder)
+            .AddOrUpdateExtension(new OptionQueryExtension());
+        return optionsBuilder;
+    }
 }
