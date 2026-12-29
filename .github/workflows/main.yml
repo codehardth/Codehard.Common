@@ -2,116 +2,112 @@ name: Package Publish
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
+  pull_request:
+    paths:
+      - .github/workflows/main.yml
+
+permissions: {}
+
+concurrency:
+  group: nuget-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  publish-functional:
+  pack:
     runs-on: ubuntu-latest
-
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
     steps:
-    - uses: actions/checkout@v7
-    - uses: actions/setup-dotnet@v6
-      with:
-        dotnet-version: 10.0.x
-    - name: Publish Codehard.Functional To Nuget
-      uses: brandedoutcast/publish-nuget@v2.5.2
-      with:
-          # All packages share one release tag, created by Codehard.Functional.
-          PROJECT_FILE_PATH: src/Codehard.Functional/Codehard.Functional/Codehard.Functional.csproj
-          NUGET_KEY: ${{secrets.NUGET_API_KEY}}
-    - name: Publish Codehard.Functional.AspNetCore To Nuget
-      uses: brandedoutcast/publish-nuget@v2.5.2
-      with:
-          TAG_COMMIT: 'false'
-          PROJECT_FILE_PATH: src/Codehard.Functional/Codehard.Functional.AspNetCore/Codehard.Functional.AspNetCore.csproj
-          NUGET_KEY: ${{secrets.NUGET_API_KEY}}
-    - name: Publish Codehard.Functional.Logger To Nuget
-      uses: brandedoutcast/publish-nuget@v2.5.2
-      with:
-        TAG_COMMIT: 'false'
-        PROJECT_FILE_PATH: src/Codehard.Functional/Codehard.Functional.Logger/Codehard.Functional.Logger.csproj
-        NUGET_KEY: ${{secrets.NUGET_API_KEY}}
-    - name: Publish Codehard.Functional.MassTransit To Nuget
-      uses: brandedoutcast/publish-nuget@v2.5.2
-      with:
-        TAG_COMMIT: 'false'
-        PROJECT_FILE_PATH: src/Codehard.Functional/Codehard.Functional.MassTransit/Codehard.Functional.MassTransit.csproj
-        NUGET_KEY: ${{secrets.NUGET_API_KEY}}
-    - name: Publish Codehard.Functional.FSharp To Nuget
-      uses: brandedoutcast/publish-nuget@v2.5.2
-      with:
-        TAG_COMMIT: 'false'
-        PROJECT_FILE_PATH: src/Codehard.Functional/Codehard.Functional.FSharp/Codehard.Functional.FSharp.csproj
-        NUGET_KEY: ${{secrets.NUGET_API_KEY}}
-    - name: Publish Codehard.Functional.EntityFramework To Nuget
-      uses: brandedoutcast/publish-nuget@v2.5.2
-      with:
-        TAG_COMMIT: 'false'
-        PROJECT_FILE_PATH: src/Codehard.Functional/Codehard.Functional.EntityFramework/Codehard.Functional.EntityFramework.csproj
-        NUGET_KEY: ${{secrets.NUGET_API_KEY}}
-    - name: Publish Codehard.Functional.Marten To Nuget
-      uses: brandedoutcast/publish-nuget@v2.5.2
-      with:
-        TAG_COMMIT: 'false'
-        PROJECT_FILE_PATH: src/Codehard.Functional/Codehard.Functional.Marten/Codehard.Functional.Marten.csproj
-        NUGET_KEY: ${{secrets.NUGET_API_KEY}}
-    - name: Publish Codehard.Functional.MediatR To Nuget
-      uses: brandedoutcast/publish-nuget@v2.5.2
-      with:
-        TAG_COMMIT: 'false'
-        PROJECT_FILE_PATH: src/Codehard.Functional/Codehard.Functional.MediatR/Codehard.Functional.MediatR.csproj
-        NUGET_KEY: ${{secrets.NUGET_API_KEY}}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Build solution
+        run: dotnet build src/Codehard.Core.sln -c Release -p:ContinuousIntegrationBuild=true
+      - name: Pack and select release packages
+        id: pack
+        shell: bash
+        run: |
+          dotnet pack src/Codehard.Core.sln -c Release --no-build -o "$RUNNER_TEMP/packed"
+          version=$(dotnet msbuild src/Codehard.Functional/Codehard.Functional/Codehard.Functional.csproj -p:Configuration=Release -getProperty:PackageVersion)
 
-  publish-common:
+          # Only stage the release set. A missing package or version mismatch must fail before login.
+          packages=(
+            Codehard.Common
+            Codehard.Common.AspNetCore
+            Codehard.Common.DomainModel
+            Codehard.DomainModel.Generator
+            Codehard.Functional
+            Codehard.Functional.AspNetCore
+            Codehard.Functional.Logger
+            Codehard.Functional.MassTransit
+            Codehard.Functional.FSharp
+            Codehard.Functional.EntityFramework
+            Codehard.Functional.Marten
+            Codehard.Functional.MediatR
+            Codehard.Infrastructure.EntityFramework
+            Codehard.Infrastructure.EntityFramework.Parser
+          )
+          mkdir "$RUNNER_TEMP/release"
+          for package in "${packages[@]}"; do
+            cp "$RUNNER_TEMP/packed/$package.$version.nupkg" "$RUNNER_TEMP/release/"
+          done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: nuget-packages
+          path: ${{ runner.temp }}/release/*.nupkg
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: pack
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-
+    permissions:
+      id-token: write
     steps:
-    - uses: actions/checkout@v7
-    - uses: actions/setup-dotnet@v6
-      with:
-        dotnet-version: 10.0.x
-    - name: Publish Codehard.Common To Nuget
-      uses: brandedoutcast/publish-nuget@v2.5.2
-      with:
-          TAG_COMMIT: 'false'
-          PROJECT_FILE_PATH: src/Codehard.Common/Codehard.Common/Codehard.Common.csproj
-          NUGET_KEY: ${{secrets.NUGET_API_KEY}}
-    - name: Publish Codehard.Common.AspNetCore To Nuget
-      uses: brandedoutcast/publish-nuget@v2.5.2
-      with:
-          TAG_COMMIT: 'false'
-          PROJECT_FILE_PATH: src/Codehard.Common/Codehard.Common.AspNetCore/Codehard.Common.AspNetCore.csproj
-          NUGET_KEY: ${{secrets.NUGET_API_KEY}}
-    - name: Publish Codehard.Common.DomainModel To Nuget
-      uses: brandedoutcast/publish-nuget@v2.5.2
-      with:
-          TAG_COMMIT: 'false'
-          PROJECT_FILE_PATH: src/Codehard.Common/Codehard.Common.DomainModel/Codehard.Common.DomainModel.csproj
-          NUGET_KEY: ${{secrets.NUGET_API_KEY}}
-    - name: Publish Codehard.DomainModel.Generator To Nuget
-      uses: brandedoutcast/publish-nuget@v2.5.2
-      with:
-          TAG_COMMIT: 'false'
-          PROJECT_FILE_PATH: src/Codehard.Common/Codehard.DomainModel.Generator/Codehard.DomainModel.Generator.csproj
-          NUGET_KEY: ${{secrets.NUGET_API_KEY}}
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nuget-packages
+          path: packages
+      - name: Sign in to NuGet with GitHub OIDC
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        id: login
+        with:
+          user: ${{ secrets.NUGET_USER || vars.NUGET_USER }}
+      - name: Publish packages to NuGet.org
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          dotnet nuget push 'packages/*.nupkg' \
+            --source https://api.nuget.org/v3/index.json \
+            --api-key "$NUGET_API_KEY" --skip-duplicate
 
-  publish-infrastructure:
+  tag:
+    needs: [pack, publish]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-
+    permissions:
+      contents: write
     steps:
-    - uses: actions/checkout@v7
-    - uses: actions/setup-dotnet@v6
-      with:
-        dotnet-version: 10.0.x
-    - name: Publish Codehard.Infrastructure.EntityFramework To Nuget
-      uses: brandedoutcast/publish-nuget@v2.5.2
-      with:
-          TAG_COMMIT: 'false'
-          PROJECT_FILE_PATH: src/Codehard.Infrastructure/Codehard.Infrastructure.EntityFramework/Codehard.Infrastructure.EntityFramework.csproj
-          NUGET_KEY: ${{secrets.NUGET_API_KEY}}
-    - name: Publish Codehard.Infrastructure.EntityFramework.Parser To Nuget
-      uses: brandedoutcast/publish-nuget@v2.5.2
-      with:
-          TAG_COMMIT: 'false'
-          PROJECT_FILE_PATH: src/Codehard.Infrastructure/Codehard.Infrastructure.EntityFramework.Parser/Codehard.Infrastructure.EntityFramework.Parser.csproj
-          NUGET_KEY: ${{secrets.NUGET_API_KEY}}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Create the shared release tag once
+        env:
+          TAG: v${{ needs.pack.outputs.version }}
+        shell: bash
+        run: |
+          git check-ref-format "refs/tags/$TAG"
+          existing=$(git ls-remote --tags origin "refs/tags/$TAG")
+          if [[ -z "$existing" ]]; then
+            git push origin "$GITHUB_SHA:refs/tags/$TAG"
+          fi
