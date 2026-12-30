@@ -300,6 +300,9 @@ decimal truncation. SQLite may evaluate decimal truncation on the client.
   or use an anonymous intermediate projection.
 - Collection navigation projections such as `x.Kids.Select(k => k.Score).Any(s => s.IsSome)`
   are outside the supported projection rewrite.
+- Group before projecting. `Select(x => new { x.Id, x.Name }).GroupBy(r => r.Name.ToNullable())`
+  fails translation. Use `GroupBy(x => x.Name.ToNullable())` on the entity query, or
+  project the nullable value first with `Select(x => new { x.Id, Name = x.Name.ToNullable() })`.
 - Nested wrappers such as `Option<Option<int>>`, nullable value types inside Option,
   arbitrary compiled selectors and direct Option keys for grouping, joins and
   Min/Max remain unsupported.
