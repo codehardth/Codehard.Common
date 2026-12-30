@@ -15,30 +15,48 @@ Use `Option<T>` for a value that may be absent, `Fin<T>` for a completed operati
 | [Codehard.Functional.Marten](https://www.nuget.org/packages/Codehard.Functional.Marten/) · [source](Codehard.Functional.Marten/) | Query documents with `SingleOrNoneEff` and persist session changes with `SaveChangesEff`. |
 | [Codehard.Functional.FSharp](https://www.nuget.org/packages/Codehard.Functional.FSharp/) · [source](Codehard.Functional.FSharp/) | Convert an F# result with `ToFin` or `ToEff` by supplying an error mapper. |
 
-## Choose how to handle missing data
+## Compose a lookup before running it
 
-Add the core package to a .NET 10 console project.
+A score file can be empty or contain one integer. Zero is a valid score. Extra lines indicate a data error.
+
+In a .NET 10 console project, install the package and create a sample file.
 
 ```sh
 dotnet add package Codehard.Functional --version 4.0.0-preview.2
+echo 0 > score.txt
 ```
 
-A lookup can return no rows, a single row or several rows. Use `SingleOrNoneEff` to keep those outcomes distinct.
+Put this in `Program.cs` and run `dotnet run` from the project directory.
 
 ```csharp
 using System;
+using System.IO;
 using System.Linq;
 using LanguageExt;
+using static LanguageExt.Prelude;
 
-static Fin<Option<int>> Lookup(int[] matches) =>
-    matches.SingleOrNoneEff().Run();
+static Eff<Option<int>> LoadScore(string path) =>
+    from lines in liftEff(() => File.ReadAllLines(path))
+    from line in lines.SingleOrNoneEff()
+    select line.Map(text => int.Parse(text));
 
-Console.WriteLine(Lookup([]));     // Success with None
-Console.WriteLine(Lookup([0]));    // Success with Some(0)
-Console.WriteLine(Lookup([0, 7])); // Failure because two rows matched
+var report = LoadScore("score.txt").Map(score =>
+    score.Match(Some: n => $"Score: {n}", None: () => "No score"));
+
+Fin<string> result = report.Run();
+Console.WriteLine(result);
 ```
 
-When only the first item matters, use [FirstOrNone](Codehard.Functional.Tests/FirstOrNoneTests.cs). Both helpers preserve zero as a value.
+`LoadScore` returns an `Eff<Option<int>>`. The caller can add formatting with `Map` before opening the file. Only `report.Run()` starts the read, checks the line count and parses the score.
+
+| Input | Result |
+| --- | --- |
+| Empty file | `Succ(No score)` |
+| One line containing `0` | `Succ(Score: 0)` |
+| Two or more lines | Failure from `SingleOrNoneEff` |
+| Invalid integer or unreadable file | Failure from parsing or file I/O |
+
+For an in-memory sequence where only the first item matters, [FirstOrNone](Codehard.Functional.Tests/FirstOrNoneTests.cs) returns an `Option<T>` directly.
 
 ## Return an MVC result
 
