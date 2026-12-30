@@ -44,6 +44,49 @@ public sealed class SnapshotIsolationTests
         Assert.All(lines, line => Assert.Equal(100m, line.WasPrice!.Amount));
     }
 
+    [Fact]
+    public void AddedRootCanChangeAlternateKeyUntilFirstSave()
+    {
+        using var db = new Store();
+        db.Database.OpenConnection();
+        db.Database.EnsureCreated();
+        var product = new Product { Code = "A" };
+        db.Add(product);
+
+        var entry = db.ApplyScalarChanges(product, product with { Code = "B", Price = new(150m, Currency.Thb) });
+
+        Assert.Same(product, entry.Entity);
+        Assert.Equal(EntityState.Added, entry.State);
+        Assert.Null(db.Products.Local.FindEntry(nameof(Product.Code), "A"));
+        Assert.Same(product, db.Products.Local.FindEntry(nameof(Product.Code), "B")!.Entity);
+
+        db.SaveChanges();
+        Assert.Equal(EntityState.Unchanged, entry.State);
+        Assert.Throws<InvalidOperationException>(() =>
+            db.ApplyScalarChanges(product, product with { Code = "C" }));
+        Assert.False(db.ChangeTracker.HasChanges());
+
+        db.ChangeTracker.Clear();
+        var saved = db.Products.AsNoTracking().Single();
+        Assert.Equal("B", saved.Code);
+        Assert.Equal(150m, saved.Price.Amount);
+    }
+
+    [Fact]
+    public void AddedRootStillRejectsPrimaryKeyChanges()
+    {
+        using var db = new Store();
+        var product = new Product { Code = "A" };
+        var entry = db.Add(product);
+
+        Assert.Throws<ArgumentException>(() =>
+            db.ApplyScalarChanges(product, product with { Id = 42, Code = "B" }));
+
+        Assert.Equal(EntityState.Added, entry.State);
+        Assert.True(entry.Property(x => x.Id).IsTemporary);
+        Assert.Equal("A", product.Code);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

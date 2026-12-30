@@ -16,7 +16,8 @@ public static class ChangeTrackingExtensions
     /// Use Add for new graphs and Remove for deletes. For successive edits pass the
     /// returned entry's Entity as the original. Supply complete value snapshots. Null clears
     /// an optional owned reference or complex value. Collections require explicit replacement.
-    /// Primary and alternate keys must remain unchanged.
+    /// Primary keys must remain unchanged. A tracked root can change its alternate
+    /// keys while it is in the <see cref="EntityState.Added"/> state.
     /// </remarks>
     public static EntityEntry<TEntity> ApplyScalarChanges<TEntity>(
         this DbContext context, TEntity original, TEntity modified)
@@ -232,7 +233,8 @@ public static class ChangeTrackingExtensions
 
         foreach (var property in target.Metadata.GetProperties())
         {
-            if (property.IsShadowProperty() || property.IsKey() || owner?.Properties.Contains(property) == true)
+            if (property.IsShadowProperty() || property.IsPrimaryKey()
+                || IsFixedAlternateKey(target, property, owner) || owner?.Properties.Contains(property) == true)
                 continue;
 
             target.Property(property).CurrentValue = source.Property(property).CurrentValue;
@@ -259,6 +261,11 @@ public static class ChangeTrackingExtensions
         }
     }
 
+    // Validation and assignment must agree. Only a newly added root can change
+    // its alternate keys. Owned references and matched children keep their keys.
+    private static bool IsFixedAlternateKey(EntityEntry target, IProperty property, IForeignKey? owner) =>
+        property.IsKey() && !property.IsPrimaryKey() && (owner != null || target.State != EntityState.Added);
+
     private static void ValidateAlternateKeys(EntityEntry target, EntityEntry source, IForeignKey? owner = null)
     {
         if (ReferenceEquals(target.Entity, source.Entity))
@@ -267,7 +274,7 @@ public static class ChangeTrackingExtensions
         foreach (var property in target.Metadata.GetProperties())
         {
             // The selected parent supplies the FK. A snapshot cannot express shadow values.
-            if (!property.IsKey() || property.IsPrimaryKey() || property.IsShadowProperty()
+            if (!IsFixedAlternateKey(target, property, owner) || property.IsShadowProperty()
                 || owner?.Properties.Contains(property) == true)
                 continue;
 
