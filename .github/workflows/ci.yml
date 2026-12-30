@@ -104,3 +104,11 @@ jobs:
         run: >-
           dotnet test src/Codehard.Functional/Codehard.Functional.EntityFramework.Tests
           --configuration Release --filter FullyQualifiedName~OptionQueryTests --verbosity normal
+      - name: Run Seq navigation integration tests
+        env:
+          SEQ_TEST_PROVIDER: ${{ matrix.provider }}
+          SEQ_TEST_CONNECTION: ${{ matrix.provider == 'PostgreSQL' && 'Host=127.0.0.1;Username=postgres' || 'Server=127.0.0.1;User ID=sa;TrustServerCertificate=true' }};Database=seq_tests;Password=Option_tests!${{ github.run_id }}
+        run: >-
+          dotnet test src/Codehard.Functional/Codehard.Functional.EntityFramework.Tests
+          --configuration Release --no-build --filter FullyQualifiedName~SeqQueryTests
+          --verbosity normal -- RunConfiguration.TreatNoTestsAsError=true

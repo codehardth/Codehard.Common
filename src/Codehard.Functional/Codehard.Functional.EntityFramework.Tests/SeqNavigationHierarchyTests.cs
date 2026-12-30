@@ -100,6 +100,52 @@ public sealed class SeqNavigationHierarchyTests
         Assert.Equal(2, (await asyncQuery(db, 1)).Lines.Count);
     }
 
+    [Fact]
+    public void SeqQueriesKeepInheritedAndOverriddenMappingsWithoutAnOptionTranslator()
+    {
+        using var db = new HierarchyStore();
+        db.Seed(new InheritedOrder());
+        db.Seed(new OverrideOrder());
+
+        Assert.True(db.Set<InheritedOrder>().Any(o => o.Lines.Exists(l => l.Id > 0)));
+        Assert.Equal(2, db.Set<Order>().OfType<OverrideOrder>().Select(o => o.Lines.Count).Single());
+        Assert.Empty(db.ChangeTracker.Entries());
+    }
+
+    [Fact]
+    public void HiddenPropertyCannotUseTheBasePredicateMapping()
+    {
+        using var db = new HierarchyStore();
+        db.Seed(new HiddenOrder());
+
+        var query = db.Set<HiddenOrder>().Where(o => o.Lines.Exists(l => l.Id > 0));
+        Assert.Throws<InvalidOperationException>(() => query.ToQueryString());
+    }
+
+    [Fact]
+    public void SeparateHiddenAndBasePropertiesTranslateToIndependentCounts()
+    {
+        using var db = new SeparateStore();
+        var order = new HiddenOrder();
+        order.AddSpecialLine();
+        db.Seed(order);
+
+        Assert.Equal(1, db.Set<HiddenOrder>().Select(o => o.Lines.Count).Single());
+        Assert.Equal(2, db.Set<Order>().Select(o => o.Lines.Count).Single());
+    }
+
+    [Fact]
+    public void NamedRootTranslatesPredicatesAndProjections()
+    {
+        using var db = new NamedStore();
+        db.Seed(new Order(), "Named");
+
+        var query = db.Set<Order>("Named").AsNoTracking()
+            .Where(o => o.Lines.Exists(l => l.Id > 0)).Select(o => o.Lines.Count);
+        Assert.Contains("EXISTS", query.ToQueryString());
+        Assert.Equal(2, query.Single());
+    }
+
     private sealed class Line
     {
         public int Id { get; set; }
@@ -151,7 +197,7 @@ public sealed class SeqNavigationHierarchyTests
         }
 
         protected override void OnConfiguring(DbContextOptionsBuilder options) =>
-            options.UseSqlite("Data Source=:memory:");
+            options.UseSqlite("Data Source=:memory:").AddSeqTranslator();
     }
 
     private sealed class HierarchyStore : Store
