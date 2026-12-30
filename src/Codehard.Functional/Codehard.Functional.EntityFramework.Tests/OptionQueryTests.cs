@@ -626,28 +626,57 @@ public class OptionQueryTests : IDisposable
         Assert.Equal(47, values.Sum(s => s.IfNone(0)));
     }
 
+    private sealed class Request
+    {
+        public int Default { get; set; }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task MixedFallbackDefersTheCallbackUntilEachMissingRow(bool match)
+    public async Task RowFallbackReadsTheCurrentRequestInPredicatesAndOrdering(bool match)
+    {
+        var request = new Request { Default = 9 };
+        var filtered = match
+            ? Rows.Where(x => x.Score.Match(n => n, () => request.Default + x.Id) > 7)
+            : Rows.Where(x => x.Score.IfNone(() => request.Default + x.Id) > 7);
+        var ordered = match
+            ? Rows.OrderByDescending(x => x.Score.Match(n => n, () => request.Default - x.Id))
+            : Rows.OrderByDescending(x => x.Score.IfNone(() => request.Default - x.Id));
+
+        Assert.Equal(new[] { 1, 3 }, await filtered.OrderBy(x => x.Id).Select(x => x.Id).ToArrayAsync());
+        Assert.Equal(new[] { 3, 1, 2 }, ordered.Select(x => x.Id).ToArray());
+        request.Default = 0;
+        Assert.Equal(3, (await filtered.SingleAsync()).Id);
+        Assert.Equal(new[] { 3, 2, 1 }, ordered.Select(x => x.Id).ToArray());
+    }
+
+    [Fact]
+    public void RowFallbackAllowsPropertiesAndMethodsInSqlPredicates()
+    {
+        var text = "hello";
+        Assert.Equal(1, Rows.Single(x => x.Score.IfNone(() => text.Length + x.Id) == 6).Id);
+        Assert.Equal(1, Rows.Single(x => x.Score.IfNone(() => Math.Abs(-5) + x.Id) == 6).Id);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DirectFactoryRunsOnlyForMissingValuesInTheFinalProjection(bool match)
     {
         db.Add(new Sample(4, null, null, null, null));
-        await db.SaveChangesAsync();
+        db.SaveChanges();
         var factory = new Factory();
         Func<int> next = factory.Next;
+        var rows = Rows.OrderBy(x => x.Id);
+        var query = match
+            ? rows.Select(x => x.Score.Match(n => n, next))
+            : rows.Select(x => x.Score.IfNone(next));
 
-        IQueryable<int> Project(IQueryable<Sample> source) => match
-            ? source.OrderBy(x => x.Id).Select(x => x.Score.Match(n => n, () => next() + x.Id))
-            : source.OrderBy(x => x.Id).Select(x => x.Score.IfNone(() => next() + x.Id));
-
-        var query = Project(Rows);
         _ = query.ToQueryString();
-        Assert.Empty(await Project(Rows.Where(x => x.Id < 0)).ToArrayAsync());
-        Assert.Equal(new[] { 0, 42 }, Project(Rows.Where(x => x.Score.IsSome)).ToArray());
         Assert.Equal(0, factory.Calls);
-        Assert.Equal(new[] { 102, 0, 42, 106 }, await query.ToArrayAsync());
-        Assert.Equal(new[] { 104, 0, 42, 108 }, query.ToArray());
-        Assert.Equal(4, factory.Calls);
+        Assert.Equal(new[] { 101, 0, 42, 102 }, query.ToArray());
+        Assert.Equal(2, factory.Calls);
     }
 
     [Fact]
@@ -678,14 +707,42 @@ public class OptionQueryTests : IDisposable
     }
 
     [Fact]
-    public void MixedMethodCallsStayLazyAndFailTranslationInPredicates()
+    public void DerivedQueriesUseTheBaseMappingForPredicatesAndOrdering()
     {
-        var factory = new Factory();
-        var present = Rows.Where(x => x.Score.IsSome).OrderBy(x => x.Id);
-        Assert.Equal(new[] { 0, 42 }, present.Select(x => x.Score.IfNone(() => factory.Fail() + x.Id)).ToArray());
+        db.AddRange(new Ranked(1, 9), new Player(2, null), new Player(3, 0), new Captain(4, 42));
+        db.SaveChanges();
+
+        Assert.Equal(2, db.Set<Player>().Single(x => x.Rank.IsNone).Id);
+        Assert.Equal(3, db.Set<Ranked>().OfType<Player>().Single(x => x.Rank == 0).Id);
+        var ranks = db.Set<Player>().OrderBy(x => x.Rank).Select(x => x.Rank.IfNone(-1));
+        Assert.Contains("COALESCE", ranks.ToQueryString());
+        Assert.Equal(new[] { -1, 0, 42 }, ranks.ToArray());
+        Assert.Equal(4, db.Set<Captain>().Single(x => x.Rank.Exists(n => n > 0)).Id);
+    }
+
+    [Fact]
+    public void InheritedOptionsComposeThroughIntermediateProjections()
+    {
+        db.AddRange(new Player(1, null), new Player(2, 0), new Player(3, 42));
+        db.SaveChanges();
+
+        var projected = db.Set<Player>().Select(x => x.Rank);
+        Assert.Equal(new[] { 0, 42 }, projected.Where(r => r.IsSome)
+            .OrderBy(r => r).Select(r => r.IfNone(-1)).ToArray());
+        var anonymous = db.Set<Player>().Select(x => new { x.Id, x.Rank });
+        Assert.Equal(1, anonymous.Single(x => x.Rank.IsNone).Id);
+    }
+
+    [Fact]
+    public void HiddenOptionDoesNotReuseTheBaseField()
+    {
+        db.Add(new HiddenRank(1, 42));
+        db.SaveChanges();
+
+        Assert.Equal(1, db.Set<Ranked>().Single(x => x.Rank == 42).Id);
         Assert.Throws<InvalidOperationException>(() =>
-            Rows.Where(x => x.Score.Match(n => n, () => factory.Next() + x.Id) > 0).ToQueryString());
-        Assert.Equal(0, factory.Calls);
+            db.Set<HiddenRank>().Where(x => x.Rank.IsSome).ToQueryString());
+        Assert.True(db.Set<HiddenRank>().Select(x => x.Rank).Single().IsNone);
     }
 
     [Fact]
@@ -772,6 +829,13 @@ public class OptionQueryTests : IDisposable
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
+            var ranked = modelBuilder.Entity<Ranked>();
+            ranked.Property(x => x.Id).ValueGeneratedNever();
+            ranked.HasOptionProperty(x => x.Rank, "_rank");
+            modelBuilder.Entity<Player>();
+            modelBuilder.Entity<Captain>();
+            modelBuilder.Entity<HiddenRank>();
+
             var entity = modelBuilder.Entity<Sample>();
             entity.Property(x => x.Id).ValueGeneratedNever();
             entity.HasOptionProperty(x => x.Score, "_score");
@@ -779,6 +843,35 @@ public class OptionQueryTests : IDisposable
             entity.HasOptionProperty(x => x.Price);
             entity.HasOptionProperty(x => x.Name);
         }
+    }
+
+    private class Ranked
+    {
+        private int? _rank;
+        public int Id { get; set; }
+        public Option<int> Rank => Prelude.Optional(_rank);
+
+        protected Ranked() { }
+        public Ranked(int id, int? value) => (Id, _rank) = (id, value);
+    }
+
+    private class Player : Ranked
+    {
+        protected Player() { }
+        public Player(int id, int? value) : base(id, value) { }
+    }
+
+    private sealed class Captain : Player
+    {
+        private Captain() { }
+        public Captain(int id, int? value) : base(id, value) { }
+    }
+
+    private sealed class HiddenRank : Ranked
+    {
+        private HiddenRank() { }
+        public HiddenRank(int id, int? value) : base(id, value) { }
+        public new Option<int> Rank => Option<int>.None;
     }
 
     private sealed class Sample

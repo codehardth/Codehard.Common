@@ -1,4 +1,3 @@
-using Codehard.Functional.EntityFramework.Interceptors;
 using System.Linq.Expressions;
 using LanguageExt;
 using LanguageExt.UnsafeValueAccess;
@@ -51,15 +50,12 @@ public partial class OptionExpressionVisitor : ExpressionVisitor
             var type = ColumnType(call.Type);
             return Expression.Condition(chain.Present, Lift(Visit(chain.Value), type), Expression.Constant(null, type));
         }
-        if (option is not MemberExpression { Expression: { } owner } member) return null;
-
-        var entity = model?.FindEntityType(owner.Type);
-        var key = OptionPropertyBuilderExtensions.OptionFieldPrefix + member.Member.Name;
-        if (entity?[key] is not string name || entity.FindProperty(name) is not { } field)
+        if (option is not MemberExpression { Expression: { } owner } member ||
+            model?.FindOptionField(member) is not { } field)
             return null;
 
         return Expression.Call(typeof(EF), nameof(EF.Property), new[] { field.ClrType },
-            owner, Expression.Constant(name));
+            owner, Expression.Constant(field.Name));
     }
 
     private static Expression UnwrapValue(Expression value)
@@ -266,9 +262,6 @@ public partial class OptionExpressionVisitor : ExpressionVisitor
     /// <inheritdoc />
     protected override Expression VisitMethodCall(MethodCallExpression node)
     {
-        if (node.Method.DeclaringType == typeof(MixedFallbackVisitor))
-            return InvokeFactory(node.Arguments[0]);
-
         if (node.Method.DeclaringType == typeof(Queryable) && node.Arguments.Count == 2 &&
             node.Method.Name is nameof(Queryable.OrderBy) or nameof(Queryable.OrderByDescending)
                 or nameof(Queryable.ThenBy) or nameof(Queryable.ThenByDescending) &&

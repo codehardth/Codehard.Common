@@ -46,6 +46,23 @@ wanted = Option<int>.None;
 var missing = await query.ToListAsync();
 ```
 
+## Inherited properties
+
+Configure an inherited Option once on the entity that owns its backing field.
+For example, if `Player` derives from `Ranked` and both are mapped by EF,
+configure `model.Entity<Ranked>().HasOptionProperty(x => x.Rank, "_rank")`.
+Both of these queries use the inherited nullable column.
+
+```csharp
+var unranked = db.Set<Player>().Where(x => x.Rank.IsNone);
+var ranks = db.Set<Ranked>().OfType<Player>()
+    .Select(x => x.Rank).Where(rank => rank.IsSome);
+```
+
+A derived property declared with `new` is a different member. It cannot use
+the base mapping just because the names match. Without its own mapping, a
+predicate on that member fails translation.
+
 ## Query shapes
 
 - Use IsSome and IsNone for presence tests. Both `==` and typed `Equals(Option<T>)` compare the underlying
@@ -64,29 +81,40 @@ var missing = await query.ToListAsync();
 
 ### Fallback evaluation
 
-In the final projection, a captured factory passed to `IfNone` or the missing
-branch of `Match` runs on the client once for each missing value that is read.
-It never runs for Some(0), other present values or an empty result. This
-preserves the lazy behavior of `IfNone` in 4.0.0-preview.2. The translator
-keeps the delegate itself until the result is materialized. The same applies
-when a callback is combined with a row value, as in `nextId() + x.Id`.
-Inspecting the query with `ToQueryString()` does not call the factory.
+For one call per missing row, pass a `Func<T>` directly to `IfNone` or the
+missing branch of `Match` in the last `Select`. The factory runs on the client
+only for missing values that are read. Inspecting SQL with `ToQueryString()`,
+reading an empty result or reading only present values makes zero calls.
 
 ```csharp
-// nextId is a Func<int>. Each missing score gets its own call.
-var ids = await db.Customers.OrderBy(x => x.Id)
-    .Select(x => x.Score.IfNone(nextId)).ToListAsync();
-
-// For Ids 1–4 and scores None, Some(0), Some(42), None, a counter starting
-// at 100 produces 102, 0, 42, 106. Both missing rows advance the counter.
 int counter = 100;
 Func<int> next = () => ++counter;
-var adjustedIds = await db.Customers.OrderBy(x => x.Id)
-    .Select(x => x.Score.IfNone(() => next() + x.Id)).ToListAsync();
+var ids = await db.Customers.OrderBy(x => x.Id)
+    .Select(x => x.Score.IfNone(next)).ToListAsync();
+// Scores [None, Some(0), Some(42), None] produce [101, 0, 42, 102].
+```
 
-// Scalar fallbacks and translatable expressions that depend on a row run in SQL.
-var missing = db.Customers.Where(x => x.Score.IfNone(-1) < 0);
-var adjusted = db.Customers.Where(x => x.Score.Match(n => n + 1, () => -x.Id) < 0);
+When the fallback also references the row, EF performs normal parameter
+extraction before the Option translation step. A request property or a
+calculation independent of the row can be evaluated once per execution and
+reused across rows. This lets predicates and sort keys run in SQL.
+
+```csharp
+var ranked = db.Customers
+    .Where(x => x.Score.IfNone(() => request.Default + x.Id) > 7)
+    .OrderByDescending(x => x.Score.Match(n => n, () => request.Default - x.Id));
+```
+
+Avoid side effects in these mixed expressions. In an ordinary query,
+`IfNone(() => next() + x.Id)` can call `next()` once before any rows are read,
+even for `ToQueryString()`, an empty result or a result containing only
+present values. The same applies to `Match`. If the callback needs to run
+per missing row **and** use row data, evaluate that part after materialization.
+
+```csharp
+var rows = await db.Customers.OrderBy(x => x.Id)
+    .Select(x => new { x.Id, x.Score }).ToListAsync();
+var adjustedIds = rows.Select(x => x.Score.IfNone(() => next() + x.Id)).ToArray();
 ```
 
 EF may turn a row-independent lambda, even `() => -1`, into an opaque delegate.
@@ -223,11 +251,10 @@ decimal truncation. SQLite may evaluate decimal truncation on the client.
 ## Compatibility and migration
 
 Register `AddOptionalTranslator()` after `UseSqlite`, `UseNpgsql` or `UseSqlServer`.
-The translator decorates the provider's query preprocessor and EF Core 10's
-internal `IQueryCompiler`. The compiler hook protects callbacks in mixed
-fallbacks before EF extracts parameters. Recheck this hook when upgrading EF.
+The translator decorates the provider's query preprocessor after EF has
+extracted parameters. EF retains control of query compilation and caching.
 The legacy standalone interceptor cannot extract captured Option parameters.
-Test other extensions replacing either service together before deployment.
+Test other extensions replacing the preprocessor together before deployment.
 
 The default OptionConverter<T> retains its existing storage behavior. For int it
 writes both None and Some(0) as 0. Review the schema migration for nullable

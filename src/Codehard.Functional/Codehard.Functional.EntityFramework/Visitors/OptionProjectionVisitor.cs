@@ -90,8 +90,7 @@ internal sealed class OptionProjectionVisitor(IModel model) : ExpressionVisitor
         {
             NewExpression { Members: not null } row => row.Arguments.Any(IsOptionProjection),
             MemberInitExpression init => init.Bindings.OfType<MemberAssignment>().Any(a => IsOptionProjection(a.Expression)),
-            MemberExpression { Expression: { } owner } member when IsOption(body.Type) =>
-                model.FindEntityType(owner.Type)?[OptionPropertyBuilderExtensions.OptionFieldPrefix + member.Member.Name] != null,
+            MemberExpression member when IsOption(body.Type) => model.FindOptionField(member) != null,
             MethodCallExpression { Object: { } value } when IsOption(body.Type) => IsOptionProjection(value),
             BinaryExpression { NodeType: ExpressionType.Or } alternative when IsOption(body.Type) =>
                 IsOptionProjection(alternative.Left) || IsOptionProjection(alternative.Right),
