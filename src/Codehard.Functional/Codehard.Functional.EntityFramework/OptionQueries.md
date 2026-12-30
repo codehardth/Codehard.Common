@@ -68,12 +68,21 @@ In the final projection, a captured factory passed to `IfNone` or the missing
 branch of `Match` runs on the client once for each missing value that is read.
 It never runs for Some(0), other present values or an empty result. This
 preserves the lazy behavior of `IfNone` in 4.0.0-preview.2. The translator
-keeps the delegate itself instead of computing a single value for all rows.
+keeps the delegate itself until the result is materialized. The same applies
+when a callback is combined with a row value, as in `nextId() + x.Id`.
+Inspecting the query with `ToQueryString()` does not call the factory.
 
 ```csharp
 // nextId is a Func<int>. Each missing score gets its own call.
 var ids = await db.Customers.OrderBy(x => x.Id)
     .Select(x => x.Score.IfNone(nextId)).ToListAsync();
+
+// For Ids 1–4 and scores None, Some(0), Some(42), None, a counter starting
+// at 100 produces 102, 0, 42, 106. Both missing rows advance the counter.
+int counter = 100;
+Func<int> next = () => ++counter;
+var adjustedIds = await db.Customers.OrderBy(x => x.Id)
+    .Select(x => x.Score.IfNone(() => next() + x.Id)).ToListAsync();
 
 // Scalar fallbacks and translatable expressions that depend on a row run in SQL.
 var missing = db.Customers.Where(x => x.Score.IfNone(-1) < 0);
@@ -86,6 +95,11 @@ it cannot translate with `InvalidOperationException`. For a fixed value, replace
 `IfNone(() => -1)` with `IfNone(-1)` or `Match(n => n, () => -1)` with
 `Match(n => n, -1)`. If a fallback requires application code, keep it in
 the last `Select` after filtering, ordering and paging.
+
+In the last `Select`, `IfNone(Action)` returns LanguageExt `Unit` and calls
+the action on the client once per missing row. `Match<object>(n => n, "missing")`
+and `Match<IComparable>(n => n, "missing")` accept a scalar fallback assignable
+to the declared result type. Heterogeneous results may require client projection.
 
 ### Nullable keys and aggregates
 
@@ -174,11 +188,26 @@ var ratios = db.Customers.Select(x => x.Score
 ```
 
 Filter out zero **before** dividing or taking a remainder. The translator
-guards the divisor of `/` and `%` in the following selector with a nullable
-`CASE`. A rejected row supplies SQL NULL even if the database evaluates a
+guards the divisor of `/` and `%` in selectors, the Some branch of `Match`,
+and the predicates of `Exists` and `ForAll` with a nullable `CASE`. A rejected row supplies SQL NULL even if the database evaluates a
 later predicate first. The same rule applies to a computed divisor. For
 `84 / (42 - n)`, filter out `n == 42`. A zero divisor on a row that passes
 the filter still follows the provider's arithmetic behavior.
+
+The guard also applies when EF selects the result of the arithmetic separately
+for a client callback. For example, the row with Id 2 must never divide by zero,
+even if the database evaluates the division before a presence check.
+
+```csharp
+Func<decimal> missing = () => -1m;
+var ratiosById = db.Customers.Select(x => x.Score
+    .Filter(_ => x.Id != 2)
+    .Match(_ => 100m / (x.Id - 2), missing));
+```
+
+Provider-specific arithmetic still applies. PostgreSQL rounds a numeric cast
+to integer. Use `(int)Math.Truncate(price)` on PostgreSQL when matching C#
+decimal truncation. SQLite may evaluate decimal truncation on the client.
 
 ### Unsupported forms
 
@@ -193,10 +222,12 @@ the filter still follows the provider's arithmetic behavior.
 
 ## Compatibility and migration
 
-The translator decorates the provider's query preprocessor. Register it via
-AddOptionalTranslator() after UseSqlite or the corresponding provider call.
+Register `AddOptionalTranslator()` after `UseSqlite`, `UseNpgsql` or `UseSqlServer`.
+The translator decorates the provider's query preprocessor and EF Core 10's
+internal `IQueryCompiler`. The compiler hook protects callbacks in mixed
+fallbacks before EF extracts parameters. Recheck this hook when upgrading EF.
 The legacy standalone interceptor cannot extract captured Option parameters.
-Test providers and other extensions replacing the preprocessor together before deployment.
+Test other extensions replacing either service together before deployment.
 
 The default OptionConverter<T> retains its existing storage behavior. For int it
 writes both None and Some(0) as 0. Review the schema migration for nullable
@@ -208,4 +239,15 @@ Run the SQLite integration tests from the repository root with the .NET 10 SDK.
 
 ```sh
 dotnet test src/Codehard.Functional/Codehard.Functional.EntityFramework.Tests
+```
+
+The CI matrix runs the same `OptionQueryTests` against PostgreSQL 16 and
+SQL Server 2022 Developer on separate runners. To run locally, set
+`OPTION_TEST_PROVIDER` to `PostgreSQL` or `SqlServer` and set
+`OPTION_TEST_CONNECTION` to a connection string for a dedicated, empty
+test database. The fixture uses `EnsureCreated()` to create the schema and
+rolls back each test transaction. Leave both variables unset for SQLite.
+
+```sh
+dotnet test src/Codehard.Functional/Codehard.Functional.EntityFramework.Tests --filter FullyQualifiedName~OptionQueryTests
 ```

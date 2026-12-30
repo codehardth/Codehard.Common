@@ -11,8 +11,10 @@ public class OptionQueryTests : IDisposable
 
     public OptionQueryTests()
     {
-        db.Database.OpenConnection();
+        if (db.Database.IsSqlite()) db.Database.OpenConnection();
         db.Database.EnsureCreated();
+        // Dispose the context to roll back each test on the shared service database.
+        db.Database.BeginTransaction();
         db.AddRange(
             new Sample(1, null, null, null, null),
             new Sample(2, 0, "", Guid.Empty, 0m),
@@ -155,7 +157,7 @@ public class OptionQueryTests : IDisposable
     public void MapPreservesNoneAcrossTypeChangesAndConstantResults()
     {
         var query = Rows.OrderBy(x => x.Id).Select(x => x.Name.Map(s => s.Length).Map(n => n + 1));
-        Assert.Contains("length(", query.ToQueryString().ToLowerInvariant());
+        Assert.Contains(db.Database.IsSqlServer() ? "len(" : "length(", query.ToQueryString().ToLowerInvariant());
         Assert.Equal(new[] { Option<int>.None, Option.Some(1), Option.Some(4) }, query.ToArray());
         Assert.Equal(1, Rows.Single(x => x.Score.Map(n => 0).IsNone).Id);
         Assert.Equal(2, Rows.Count(x => x.Score.Map(n => 0) == 0));
@@ -422,7 +424,9 @@ public class OptionQueryTests : IDisposable
 
         var prices = Rows.OrderBy(x => x.Id).Select(x =>
             x.Price.Filter(p => p != 0m).Map(p => 3m / p).Filter(p => p > 0m).IfNone(-1m));
-        Assert.Matches(@"ef_divide\([^,]+, CASE\s+WHEN [^\r\n]*<> ", prices.ToQueryString());
+        Assert.Matches(db.Database.IsSqlite()
+            ? @"ef_divide\([^,]+, CASE\s+WHEN [^\r\n]*<> "
+            : @" / CASE\s+WHEN [^\r\n]*<> ", prices.ToQueryString());
         Assert.Equal(new[] { -1m, -1m, 2m }, prices.ToArray());
     }
 
@@ -589,13 +593,15 @@ public class OptionQueryTests : IDisposable
         db.AddRange(new Sample(4, -1, null, null, 1m), new Sample(5, 2, "Hi", null, null),
             new Sample(6, null, "X", null, 1m));
         db.SaveChanges();
+        // PostgreSQL rounds numeric casts. SQLite cannot translate decimal Truncate.
+        var truncate = db.Database.IsNpgsql();
         System.Linq.Expressions.Expression<Func<Sample, Option<int>>> score = x =>
             (from n in x.Score
              from name in x.Name
              where n >= 0
              let adjusted = n + name.Length
              from price in x.Price
-             select adjusted + (int)price) | x.Name.Map(s => s.Length);
+             select adjusted + (int)(truncate ? Math.Truncate(price) : price)) | x.Name.Map(s => s.Length);
         var ordered = Rows.OrderBy(x => x.Id);
         var expected = ordered.ToList().Select(score.Compile()).ToArray();
         var actual = ordered.Select(score);
@@ -620,14 +626,154 @@ public class OptionQueryTests : IDisposable
         Assert.Equal(47, values.Sum(s => s.IfNone(0)));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MixedFallbackDefersTheCallbackUntilEachMissingRow(bool match)
+    {
+        db.Add(new Sample(4, null, null, null, null));
+        await db.SaveChangesAsync();
+        var factory = new Factory();
+        Func<int> next = factory.Next;
+
+        IQueryable<int> Project(IQueryable<Sample> source) => match
+            ? source.OrderBy(x => x.Id).Select(x => x.Score.Match(n => n, () => next() + x.Id))
+            : source.OrderBy(x => x.Id).Select(x => x.Score.IfNone(() => next() + x.Id));
+
+        var query = Project(Rows);
+        _ = query.ToQueryString();
+        Assert.Empty(await Project(Rows.Where(x => x.Id < 0)).ToArrayAsync());
+        Assert.Equal(new[] { 0, 42 }, Project(Rows.Where(x => x.Score.IsSome)).ToArray());
+        Assert.Equal(0, factory.Calls);
+        Assert.Equal(new[] { 102, 0, 42, 106 }, await query.ToArrayAsync());
+        Assert.Equal(new[] { 104, 0, 42, 108 }, query.ToArray());
+        Assert.Equal(4, factory.Calls);
+    }
+
+    [Fact]
+    public void CachedMixedFallbackUsesTheCurrentCallback()
+    {
+        int[] Read(Factory factory) => Rows.OrderBy(x => x.Id)
+            .Select(x => x.Score.IfNone(() => x.Id + factory.Next())).ToArray();
+
+        var first = new Factory();
+        var second = new Factory();
+        Assert.Equal(new[] { 102, 0, 42 }, Read(first));
+        Assert.Equal(new[] { 102, 0, 42 }, Read(second));
+        Assert.Equal(1, first.Calls);
+        Assert.Equal(1, second.Calls);
+    }
+
+    [Fact]
+    public void CompiledMixedFallbackInvokesTheSuppliedDelegatePerMissingRow()
+    {
+        db.Add(new Sample(4, null, null, null, null));
+        db.SaveChanges();
+        var query = EF.CompileQuery((OptionsContext context, Func<int> next) =>
+            context.Set<Sample>().OrderBy(x => x.Id)
+                .Select(x => x.Score.IfNone(() => next() + x.Id)));
+        var factory = new Factory();
+        Assert.Equal(new[] { 102, 0, 42, 106 }, query(db, factory.Next).ToArray());
+        Assert.Equal(2, factory.Calls);
+    }
+
+    [Fact]
+    public void MixedMethodCallsStayLazyAndFailTranslationInPredicates()
+    {
+        var factory = new Factory();
+        var present = Rows.Where(x => x.Score.IsSome).OrderBy(x => x.Id);
+        Assert.Equal(new[] { 0, 42 }, present.Select(x => x.Score.IfNone(() => factory.Fail() + x.Id)).ToArray());
+        Assert.Throws<InvalidOperationException>(() =>
+            Rows.Where(x => x.Score.Match(n => n, () => factory.Next() + x.Id) > 0).ToQueryString());
+        Assert.Equal(0, factory.Calls);
+    }
+
+    [Fact]
+    public void IfNoneActionRunsOnTheClientOncePerMissingRow()
+    {
+        var calls = 0;
+        Action missing = () => calls++;
+        var query = Rows.Select(x => x.Score.IfNone(missing));
+        _ = query.ToQueryString();
+        Assert.Equal(0, calls);
+        Assert.Equal(new Unit[3], query.ToArray());
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public void MatchAcceptsScalarSubtypesOfItsResult()
+    {
+        var rows = Rows.OrderBy(x => x.Id);
+        Assert.Equal(new object[] { "missing", 0, 42 },
+            rows.Select(x => x.Score.Match<object>(n => n, "missing")).ToArray());
+        Assert.Equal(new object[] { "missing", "", "ABC" },
+            rows.Select(x => x.Name.Match<object>(n => n, "missing")).ToArray());
+        Assert.Equal(new IComparable[] { "missing", 0, 42 },
+            rows.Select(x => x.Score.Match<IComparable>(n => n, "missing")).ToArray());
+    }
+
+    private void AssertGuarded(IQueryable query)
+    {
+        var sql = query.ToQueryString();
+        Assert.Matches(db.Database.IsSqlite()
+            ? @"ef_(divide|mod)\([^,]+, CASE" : @"[/%] CASE", sql);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MatchGuardsComputedDivisorsEvenWithClientFallback(bool modulo)
+    {
+        Func<decimal> missing = () => -1m;
+        var rows = Rows.OrderBy(x => x.Id);
+        var q = modulo
+            ? rows.Select(x => x.Score.Filter(_ => x.Id != 2).Match(_ => 100m % (x.Id - 2), missing))
+            : rows.Select(x => x.Score.Filter(_ => x.Id != 2).Match(_ => 100m / (x.Id - 2), missing));
+        AssertGuarded(q);
+        Assert.Equal(new[] { -1m, -1m, modulo ? 0m : 100m }, q.ToArray());
+    }
+
+    private static bool IsPositive(decimal value) => value > 0m;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void QuantifiersGuardDivisorsInSqlAndClientProjections(bool all)
+    {
+        var rows = Rows.OrderBy(x => x.Id);
+        var ids = (all
+            ? rows.Where(x => x.Score.Filter(_ => x.Id != 2).ForAll(_ => 100m / (x.Id - 2) > 0m))
+            : rows.Where(x => x.Score.Filter(_ => x.Id != 2).Exists(_ => 100m / (x.Id - 2) > 0m)))
+            .Select(x => x.Id);
+        AssertGuarded(ids);
+        Assert.Equal(all ? new[] { 1, 2, 3 } : new[] { 3 }, ids.ToArray());
+
+        var flags = all
+            ? rows.Select(x => x.Score.Filter(_ => x.Id != 2).ForAll(_ => IsPositive(100m / (x.Id - 2))))
+            : rows.Select(x => x.Score.Filter(_ => x.Id != 2).Exists(_ => IsPositive(100m / (x.Id - 2))));
+        AssertGuarded(flags);
+        Assert.Equal(new[] { all, all, true }, flags.ToArray());
+    }
+
     private sealed class OptionsContext : Microsoft.EntityFrameworkCore.DbContext
     {
         protected override void OnConfiguring(DbContextOptionsBuilder options)
-            => options.UseSqlite("Data Source=:memory:").AddOptionalTranslator();
+        {
+            var connection = Environment.GetEnvironmentVariable("OPTION_TEST_CONNECTION");
+            switch (Environment.GetEnvironmentVariable("OPTION_TEST_PROVIDER"))
+            {
+                case null: options.UseSqlite("Data Source=:memory:"); break;
+                case "PostgreSQL": options.UseNpgsql(connection); break;
+                case "SqlServer": options.UseSqlServer(connection); break;
+                default: throw new InvalidOperationException("Unknown OPTION_TEST_PROVIDER");
+            }
+            options.AddOptionalTranslator();
+        }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             var entity = modelBuilder.Entity<Sample>();
+            entity.Property(x => x.Id).ValueGeneratedNever();
             entity.HasOptionProperty(x => x.Score, "_score");
             entity.HasOptionProperty(x => x.Token);
             entity.HasOptionProperty(x => x.Price);

@@ -66,3 +66,49 @@ jobs:
     - name: Unit Test
       working-directory: ${{env.working-directory}}
       run: dotnet test Codehard.Infrastructure.sln --configuration Release --no-build --verbosity normal
+
+  option-queries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [PostgreSQL, SqlServer]
+    services:
+      postgres:
+        image: ${{ matrix.provider == 'PostgreSQL' && 'postgres:16' || '' }}
+        env:
+          POSTGRES_DB: option_tests
+          POSTGRES_PASSWORD: Option_tests!${{ github.run_id }}
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d option_tests"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      sqlserver:
+        image: ${{ matrix.provider == 'SqlServer' && 'mcr.microsoft.com/mssql/server:2022-latest' || '' }}
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: Option_tests!${{ github.run_id }}
+        ports:
+          - 127.0.0.1:1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P Option_tests!${{ github.run_id }} -C -Q 'SELECT 1'"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Run Option query integration tests
+        env:
+          OPTION_TEST_PROVIDER: ${{ matrix.provider }}
+          OPTION_TEST_CONNECTION: ${{ matrix.provider == 'PostgreSQL' && 'Host=127.0.0.1;Username=postgres' || 'Server=127.0.0.1;User ID=sa;TrustServerCertificate=true' }};Database=option_tests;Password=Option_tests!${{ github.run_id }}
+        run: >-
+          dotnet test src/Codehard.Functional/Codehard.Functional.EntityFramework.Tests
+          --configuration Release --filter FullyQualifiedName~OptionQueryTests --verbosity normal

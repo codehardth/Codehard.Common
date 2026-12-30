@@ -8,9 +8,16 @@ public partial class OptionExpressionVisitor
 {
     private int fallbackIndex;
 
-    private Expression Fallback(Expression argument, Type resultType)
+    private Expression Fallback(MethodCallExpression call)
     {
-        if (argument.Type == resultType) return Visit(argument);
+        var argument = call.Arguments[^1];
+        var parameter = call.Method.GetParameters()[^1].ParameterType;
+        if (parameter == call.Type) return Lift(Visit(argument), call.Type);
+        return Lift(InvokeFactory(argument), call.Type);
+    }
+
+    private Expression InvokeFactory(Expression argument)
+    {
         if (argument is LambdaExpression { Parameters.Count: 0 } lambda) return Visit(lambda.Body);
 
         // EF can turn a row-independent lambda into an opaque delegate. Parameterize

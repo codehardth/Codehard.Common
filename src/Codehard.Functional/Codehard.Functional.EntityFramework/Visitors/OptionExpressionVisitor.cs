@@ -1,3 +1,4 @@
+using Codehard.Functional.EntityFramework.Interceptors;
 using System.Linq.Expressions;
 using LanguageExt;
 using LanguageExt.UnsafeValueAccess;
@@ -265,6 +266,9 @@ public partial class OptionExpressionVisitor : ExpressionVisitor
     /// <inheritdoc />
     protected override Expression VisitMethodCall(MethodCallExpression node)
     {
+        if (node.Method.DeclaringType == typeof(MixedFallbackVisitor))
+            return InvokeFactory(node.Arguments[0]);
+
         if (node.Method.DeclaringType == typeof(Queryable) && node.Arguments.Count == 2 &&
             node.Method.Name is nameof(Queryable.OrderBy) or nameof(Queryable.OrderByDescending)
                 or nameof(Queryable.ThenBy) or nameof(Queryable.ThenByDescending) &&
@@ -302,8 +306,8 @@ public partial class OptionExpressionVisitor : ExpressionVisitor
         if (OptionValue(node.Object) is { } value)
         {
             if (node.Method.Name == nameof(Option<int>.IfNone) && node.Arguments.Count == 1 &&
-                node.Type != typeof(void))
-                return Expression.Coalesce(value, Fallback(node.Arguments[0], node.Type));
+                node.Method.GetParameters()[0].ParameterType != typeof(Action))
+                return Expression.Coalesce(value, Fallback(node));
 
             if (node.Method.Name is not (nameof(Option<int>.Match) or nameof(Option<int>.Exists) or nameof(Option<int>.ForAll)))
                 return base.VisitMethodCall(node);
@@ -312,14 +316,15 @@ public partial class OptionExpressionVisitor : ExpressionVisitor
                 node.Type != typeof(void) && some.ReturnType == node.Type)
             {
                 var hasValue = Expression.NotEqual(value, Expression.Constant(null, value.Type));
-                var body = Visit(ReplacingExpressionVisitor.Replace(some.Parameters[0], UnwrapValue(value), some.Body));
+                var guarded = new GuardDivisors(hasValue).Visit(some.Body);
+                var body = Visit(ReplacingExpressionVisitor.Replace(some.Parameters[0], UnwrapValue(value), guarded));
 
                 if (node.Method.Name == nameof(Option<int>.Exists))
                     return Expression.AndAlso(hasValue, body);
                 if (node.Method.Name == nameof(Option<int>.ForAll))
                     return Expression.OrElse(Expression.Not(hasValue), body);
                 if (node.Method.Name == nameof(Option<int>.Match) && node.Arguments.Count == 2)
-                    return Expression.Condition(hasValue, body, Fallback(node.Arguments[1], node.Type));
+                    return Expression.Condition(hasValue, Lift(body, node.Type), Fallback(node));
             }
         }
 

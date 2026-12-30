@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using Codehard.Functional.EntityFramework.Visitors;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Query;
+using Microsoft.EntityFrameworkCore.Query.Internal;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Codehard.Functional.EntityFramework.Interceptors;
@@ -16,16 +17,23 @@ internal sealed class OptionQueryExtension : IDbContextOptionsExtension
 
     public void ApplyServices(IServiceCollection services)
     {
-        var original = services.LastOrDefault(s => s.ServiceType == typeof(IQueryTranslationPreprocessorFactory))
-            ?? throw new InvalidOperationException("Configure the EF Core provider before AddOptionalTranslator().");
+#pragma warning disable EF1001 // See OptionQueryCompiler.
+        Decorate<IQueryCompiler>(services, (_, inner) => new OptionQueryCompiler(inner));
+#pragma warning restore EF1001
+        Decorate<IQueryTranslationPreprocessorFactory>(services, (sp, inner) =>
+            new Factory(inner, sp.GetRequiredService<QueryTranslationPreprocessorDependencies>()));
+    }
 
-        // Delegate to the provider's own preprocessor, including any provider-specific rewrites.
-        services.AddScoped<IQueryTranslationPreprocessorFactory>(sp =>
+    private static void Decorate<T>(IServiceCollection services, Func<IServiceProvider, T, T> wrap)
+        where T : class
+    {
+        var original = services.LastOrDefault(s => s.ServiceType == typeof(T))
+            ?? throw new InvalidOperationException("Configure the EF Core provider before AddOptionalTranslator().");
+        services.AddScoped<T>(sp =>
         {
-            var factory = original.ImplementationInstance ?? original.ImplementationFactory?.Invoke(sp)
+            var inner = original.ImplementationInstance ?? original.ImplementationFactory?.Invoke(sp)
                 ?? ActivatorUtilities.CreateInstance(sp, original.ImplementationType!);
-            return new Factory((IQueryTranslationPreprocessorFactory)factory,
-                sp.GetRequiredService<QueryTranslationPreprocessorDependencies>());
+            return wrap(sp, (T)inner);
         });
     }
 
