@@ -101,8 +101,8 @@ public partial class OptionQueryTests
         Assert.Equal(max, Rows.Max(x => x.Name.ToNullable()));
         Assert.Equal(min, await Rows.MinAsync(x => x.Name.ToNullable()));
         Assert.Equal(max, await Rows.MaxAsync(x => x.Name.ToNullable()));
-        Assert.Equal(2, db.Commands.Count(sql => sql.Contains("MIN(")));
-        Assert.Equal(2, db.Commands.Count(sql => sql.Contains("MAX(")));
+        Assert.Equal(2, db.Commands.Count(sql => sql.Contains("MIN(", StringComparison.OrdinalIgnoreCase)));
+        Assert.Equal(2, db.Commands.Count(sql => sql.Contains("MAX(", StringComparison.OrdinalIgnoreCase)));
         foreach (var subset in new[] { Rows.Where(x => x.Id == 1), Rows.Where(x => x.Id < 0) })
         {
             Assert.Null(await subset.MinAsync(x => x.Name.ToNullable()));
