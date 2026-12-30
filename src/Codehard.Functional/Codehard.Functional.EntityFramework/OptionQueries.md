@@ -11,7 +11,14 @@ using Microsoft.EntityFrameworkCore;
 public sealed class Customer
 {
     private int? score;
+    private string? name;
     public int Id { get; set; }
+
+    public Option<string> Name
+    {
+        get => Prelude.Optional(name);
+        set => name = value.ToNullable();
+    }
 
     public Option<int> Score
     {
@@ -28,7 +35,10 @@ public sealed class CustomerContext : DbContext
         => options.UseSqlite("Data Source=customers.db").AddOptionalTranslator();
 
     protected override void OnModelCreating(ModelBuilder model)
-        => model.Entity<Customer>().HasOptionProperty(x => x.Score);
+    {
+        model.Entity<Customer>().HasOptionProperty(x => x.Score);
+        model.Entity<Customer>().HasOptionProperty(x => x.Name);
+    }
 }
 ```
 
@@ -131,19 +141,65 @@ to the declared result type. Heterogeneous results may require client projection
 
 ### Nullable keys and aggregates
 
-Use `ToNullable()` on an Option of a non-nullable value type when you need
-the database's nullable scalar semantics. The following queries keep None
-separate from Some(0). The minimum skips missing scores and returns null
-when there are no present scores. The simple nullable join excludes null keys.
+Import `LanguageExt` and `Microsoft.EntityFrameworkCore`. LanguageExt supplies
+`ToNullable()` for structs and Codehard supplies it for reference types.
+Outside a query the reference overload returns the original reference for
+Some and null for None. In a query it reads the configured nullable scalar.
+The provider must support the underlying column type and operation.
 
 ```csharp
 var min = await db.Customers.MinAsync(x => x.Score.ToNullable());
-var counts = await db.Customers.GroupBy(x => x.Score.ToNullable())
-    .Select(g => new { Score = g.Key, Count = g.Count() }).ToListAsync();
+var lastName = await db.Customers.MaxAsync(x => x.Name.ToNullable());
+var counts = await db.Customers.GroupBy(x => x.Name.ToNullable())
+    .Select(g => new { Name = g.Key, Count = g.Count() }).ToListAsync();
 var pairs = from a in db.Customers
-            join b in db.Customers on a.Score.ToNullable() equals b.Score.ToNullable()
+            join b in db.Customers on a.Name.ToNullable() equals b.Name.ToNullable()
             select new { Left = a.Id, Right = b.Id };
 ```
+
+These expressions opt into the provider's nullable semantics. Grouping
+`[None, Some(""), Some("ABC"), None]` gives separate groups for null (2),
+the empty string (1) and ABC (1). Min and Max skip nulls and return null
+if the input is empty or all values are missing. String ordering follows
+the column collation. A simple nullable join excludes null keys. EF may
+match two null components in a composite join, depending on null compensation.
+Use an explicit presence predicate if missing keys must always be excluded.
+
+### Bulk updates
+
+Use the same nullable selector with EF Core 10's `SetProperty`. The public
+Option property is ignored by EF, so passing it directly as the target fails.
+The translator resolves the mapped field, including custom field names.
+
+```csharp
+var customer = db.Customers.Where(x => x.Id == id);
+await customer.ExecuteUpdateAsync(u => u
+    .SetProperty(x => x.Score.ToNullable(), 0)
+    .SetProperty(x => x.Name.ToNullable(), ""));
+
+await customer.ExecuteUpdateAsync(u => u
+    .SetProperty(x => x.Score.ToNullable(), x => x.Score.ToNullable() + 1)
+    .SetProperty(x => x.Name.ToNullable(), (string?)null));
+
+customer.ExecuteUpdate(u => u.SetProperty(x => x.Score.ToNullable(), (int?)null));
+```
+
+The first call stores Some(0) and Some(""). The second increments the stored
+score and clears the name. The final call clears the score. Each call executes
+immediately as one UPDATE and bypasses change tracking. Reload tracked entities
+or query with `AsNoTracking()` to read the new values. Use an explicit transaction
+if multiple calls must commit or roll back together.
+
+#### Provider coverage
+
+| Operation | SQLite | PostgreSQL 16 | SQL Server 2022 |
+|---|---|---|---|
+| String grouping, simple and composite joins, Min and Max | SQL | SQL | SQL |
+| Nullable setters, computed values and rollback | SQL | SQL | SQL |
+| Converted enum and inherited field updates | SQL | SQL | SQL |
+
+The `OptionQueryTests` suite checks these operations against the mapped scalar
+columns. The CI jobs verify that the required cases passed in the TRX reports.
 
 ### Membership and intermediate projections
 

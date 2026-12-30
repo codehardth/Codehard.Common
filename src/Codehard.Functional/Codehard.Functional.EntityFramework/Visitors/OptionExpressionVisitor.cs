@@ -281,9 +281,11 @@ public partial class OptionExpressionVisitor : ExpressionVisitor
                     input, Expression.Quote(Expression.Lambda(body, selector.Parameters)));
         }
 
-        if (node.Method.DeclaringType == typeof(OptionExtensions) &&
-            node.Method.Name == nameof(OptionExtensions.ToNullable) &&
-            OptionValue(node.Arguments[0]) is { } nullable)
+        if (node.Method.Name == nameof(OptionExtensions.ToNullable) &&
+            (node.Method.DeclaringType == typeof(OptionExtensions) ||
+             node.Method.DeclaringType == typeof(OptionReferenceExtensions)) &&
+            node.Arguments.Count == 1 && OptionValue(node.Arguments[0]) is { } nullable &&
+            nullable.Type == node.Type)
             return nullable;
 
         if (node.Method.Name == nameof(Enumerable.Contains) && CollectionContains(node) is { } contains)
