@@ -9,14 +9,14 @@ Use these .NET 10 packages to persist domain models with EF Core 10. Choose a da
 | [Codehard.Infrastructure.EntityFramework](https://www.nuget.org/packages/Codehard.Infrastructure.EntityFramework/) · [source](Codehard.Infrastructure.EntityFramework/) | Domain type mappings, repositories, domain event interceptors, record updates and design-time context factories. |
 | [Codehard.Infrastructure.EntityFramework.Parser](https://www.nuget.org/packages/Codehard.Infrastructure.EntityFramework.Parser/) · [source](Codehard.Infrastructure.EntityFramework.Parser/) | A design-time factory that reads the connection string from `--connection` or `-c`. It brings in the EF package above. |
 
-For LanguageExt `Option<T>` columns and deferred `Db<TContext, A>` operations, see [Functional](../Codehard.Functional/README.md#compose-ef-core-operations).
+For deferred `Db<TContext, A>` operations, see [Compose EF Core operations](../Codehard.Functional/README.md#compose-ef-core-operations). For LanguageExt `Option<T>` columns and `Seq<T>` collections, see [Map Option and Seq in EF Core](../Codehard.Functional/README.md#map-option-and-seq-in-ef-core).
 
 ## Save a record edit
 
 In a .NET 10 console project, install the EF integration and provider.
 
 ```sh
-dotnet add package Codehard.Infrastructure.EntityFramework --version 4.0.0-preview.2
+dotnet add package Codehard.Infrastructure.EntityFramework --version 4.0.0-preview.3
 dotnet add package Microsoft.EntityFrameworkCore.Sqlite --version 10.0.16
 ```
 
@@ -54,14 +54,14 @@ public sealed class ShopContext(DbContextOptions<ShopContext> options) : DbConte
 }
 ```
 
-`ApplyScalarChanges` takes two complete snapshots with the same primary key. It uses the original values as the concurrency baseline for detached records. If the original is tracked, EF updates that instance in place. Use the returned entry's `Entity` for the next edit.
+`ApplyScalarChanges` takes two complete snapshots with the same primary key. It uses the original values as the concurrency baseline for detached records. If the original is tracked, EF updates that instance in place. Use the returned entry's `Entity` for the next edit. Primary keys cannot change. Alternate keys can change only on a tracked root that has not been saved yet.
 
 ## Choose the right operation
 
 | Intent | Operation | Important detail |
 | --- | --- | --- |
 | Insert a graph | `db.Add(order)` | Use foreign keys or tracked references for existing related rows. |
-| Edit a record | `db.ApplyScalarChanges(before, after)` | Include scalar foreign keys. A partial DTO can overwrite existing values. |
+| Edit a record | `db.ApplyScalarChanges(before, after)` | Saves scalars, complex properties and owned references. Include every value. A partial record overwrites stored values, and a null owned or complex value clears them. |
 | Replace a one-to-many collection | `db.Entry(order).Collection(x => x.Lines).ReplaceChildren(lines)` | Load the full collection on a tracked parent and pass the entire desired membership. |
 | Delete an order | `db.Remove(order)` | Call `SaveChangesAsync` to persist the change. |
 
@@ -69,7 +69,17 @@ public sealed class ShopContext(DbContextOptions<ShopContext> options) : DbConte
 
 ## Map a money value
 
-For a model with a [Money](../Codehard.Common/Codehard.Common.DomainModel/Types/Money.cs) property, import `Codehard.Infrastructure.EntityFramework.Extensions` and call `modelBuilder.Entity<Product>().MapMoneyPropertiesToOwnedEntity()` in `OnModelCreating`. The helper maps `Amount` and stores `Currency` as a string using `OwnsOne`. Treat the owned value separately from scalar edits. See the [mapping tests](Codehard.Infrastructure.EntityFramework.Tests/MoneyTypeTests.cs).
+For a model with a [Money](../Codehard.Common/Codehard.Common.DomainModel/Types/Money.cs) property, import `Codehard.Infrastructure.EntityFramework.Extensions` and call `modelBuilder.Entity<Product>().MapMoneyPropertiesToOwnedEntity()` in `OnModelCreating`. The helper maps `Amount` and stores `Currency` as a string using `OwnsOne`. See the [mapping tests](Codehard.Infrastructure.EntityFramework.Tests/MoneyTypeTests.cs).
+
+`ApplyScalarChanges` and `ReplaceChildren` save `Money` with the rest of the record, so one edit can change a price and keep the previous one.
+
+```csharp
+var after = before with { WasPrice = before.Price, Price = new Money(150m, Currency.Thb) };
+db.ApplyScalarChanges(before, after);
+await db.SaveChangesAsync();
+```
+
+Setting an optional `Money` to null clears its columns. Collections mapped with `OwnsMany` are not included.
 
 ## Configure a design-time factory
 
@@ -97,7 +107,7 @@ dotnet ef dbcontext info --context ShopContext -- --connection "Data Source=shop
 
 ## Run the tests
 
-From the repository root, target the test project directly. The [area solution](Codehard.Infrastructure.sln) omits it.
+From the repository root, target the test project directly. The [area solution](Codehard.Infrastructure.sln) omits it, while CI runs it through the core solution.
 
 ```sh
 dotnet test src/Codehard.Infrastructure/Codehard.Infrastructure.EntityFramework.Tests

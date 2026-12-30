@@ -16,7 +16,7 @@ These packages cover everyday .NET helpers, ASP.NET Core responses and domain mo
 In a .NET 10 console project, add the base package.
 
 ```sh
-dotnet add package Codehard.Common --version 4.0.0-preview.2
+dotnet add package Codehard.Common --version 4.0.0-preview.3
 ```
 
 The fallback extensions live in `System`. Import `Codehard.Common.Extensions` for Thai formatting.
@@ -36,7 +36,7 @@ Console.WriteLine(label.ToThaiNumber()); // Order ๑๐๒
 In a separate console project, add the domain package and derive from `ExpressionSpecification<T>` to define the rule once.
 
 ```sh
-dotnet add package Codehard.Common.DomainModel --version 4.0.0-preview.2
+dotnet add package Codehard.Common.DomainModel --version 4.0.0-preview.3
 ```
 
 ```csharp

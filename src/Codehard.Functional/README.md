@@ -7,8 +7,8 @@ Use `Option<T>` for a value that may be absent, `Fin<T>` for a completed operati
 | NuGet package | Where to start |
 | --- | --- |
 | [Codehard.Functional](https://www.nuget.org/packages/Codehard.Functional/) · [source](Codehard.Functional/) | Read a sequence with `FirstOrNone` or `SingleOrNoneEff` and build filters with `WhereOptional`. |
-| [Codehard.Functional.AspNetCore](https://www.nuget.org/packages/Codehard.Functional.AspNetCore/) · [source](Codehard.Functional.AspNetCore/) | Map a `Fin<T>` to MVC with `MatchToResult` or execute an effect with `RunToResultAsync`. |
-| [Codehard.Functional.EntityFramework](https://www.nuget.org/packages/Codehard.Functional.EntityFramework/) · [source](Codehard.Functional.EntityFramework/) | Query `Option<T>` properties, wrap EF calls in effects or compose `Db<TContext, A>` workflows. |
+| [Codehard.Functional.AspNetCore](https://www.nuget.org/packages/Codehard.Functional.AspNetCore/) · [source](Codehard.Functional.AspNetCore/) | Execute an effect with `RunToResultAsync`, stream a response with `RunToStreamingResultAsync` or map a `Fin<T>` with `MatchToResult`. |
+| [Codehard.Functional.EntityFramework](https://www.nuget.org/packages/Codehard.Functional.EntityFramework/) · [source](Codehard.Functional.EntityFramework/) | Query `Option<T>` properties, map `Seq<T>` collections, wrap EF calls in effects or compose `Db<TContext, A>` workflows. |
 | [Codehard.Functional.Logger](https://www.nuget.org/packages/Codehard.Functional.Logger/) · [source](Codehard.Functional.Logger/) | Wrap an effect with `WithLog` or log an existing failure with `LogIfFail`. |
 | [Codehard.Functional.MediatR](https://www.nuget.org/packages/Codehard.Functional.MediatR/) · [source](Codehard.Functional.MediatR/) | Return `Fin<T>` from handlers and call them via `SendCommandEff` or `SendQueryEff`. |
 | [Codehard.Functional.MassTransit](https://www.nuget.org/packages/Codehard.Functional.MassTransit/) · [source](Codehard.Functional.MassTransit/) | Publish with `PublishAsEff` or convert a success/fault response task with `ToEff`. |
@@ -28,7 +28,7 @@ A score file can be empty or contain one integer. Zero is a valid score. Extra l
 In a .NET 10 console project, install the package and create a sample file.
 
 ```sh
-dotnet add package Codehard.Functional --version 4.0.0-preview.2
+dotnet add package Codehard.Functional --version 4.0.0-preview.3
 echo 0 > score.txt
 ```
 
@@ -95,16 +95,69 @@ public sealed class ScoresController(IScoreService service) : ControllerBase
     [HttpGet("/scores/{id:int}")]
     public async Task<IActionResult> Get(int id, CancellationToken ct)
     {
-        using var env = EnvIO.New(token: ct);
-        Fin<Option<int>> result = await service.GetScore(id).RunAsync(env);
-        return result.MatchToResult();
+        return await service.GetScore(id).RunToResultAsync(cancellationToken: ct);
     }
 }
 ```
 
-Calling `MatchToResult()` on `Fin<Option<int>>` selects the overload that returns HTTP 404 for `None` and HTTP 200 for `Some`, including `Some(0)`. A failed lookup follows the error path. For a plain `Eff<T>`, use `await effect.RunToResultAsync(cancellationToken: ct)`. The generic runner does not apply the optional-result overload.
+`None` returns HTTP 404. `Some(0)` returns HTTP 200 with the JSON number `0`, without an Option wrapper. A plain `Eff<T>` uses the same call. If you already have a `Fin<T>`, use `MatchToResult()`, which applies the same rules.
 
-**Streaming responses.** `RunToResult` and `RunToResultAsync` dispose their `EnvIO` before MVC executes the result. A stream acquired through that environment can be closed by the time MVC reads it. Open the stream during result execution or let the response own its lifetime. See the [controller lifetime tests](Codehard.Functional.AspNetCore.Tests/ControllerEffectLifetimeTests.cs).
+### Choose the HTTP status of a failure
+
+A failure returns HTTP 500 unless it carries an explicit status. The numeric code of `Error.New(409, "...")` is a domain code and does not set the status.
+
+- Use `effect.MapFailToConflict("...")` or another `MapFailTo` helper when every failure at that point has the same meaning.
+- Use a guard such as `GuardWithNotFound(...)` or an `HttpResultError` when one step knows its status.
+- Implement `IHttpErrorMapper` to translate domain codes in one place.
+
+```csharp
+using Codehard.Functional.AspNetCore;
+using LanguageExt.Common;
+using Microsoft.AspNetCore.Mvc;
+
+public sealed class ScoreErrorMapper : IHttpErrorMapper
+{
+    public IActionResult? Map(Error error) => error.Code switch
+    {
+        10001 => new ConflictResult(),
+        _ => null // HTTP 500
+    };
+}
+```
+
+Pass the mapper to the runner, for example `effect.RunToResultAsync(errorMapper, cancellationToken: ct)`. An explicit `HttpResultError` bypasses the mapper.
+
+### Stream a response
+
+`RunToResult` and `RunToResultAsync` dispose their `EnvIO` before MVC writes the response, so a resource acquired with `use()` is already closed. Use `RunToStreamingResultAsync` when the action result still needs it.
+
+```csharp
+using System.Threading.Tasks;
+using Codehard.Functional.AspNetCore;
+using LanguageExt;
+using Microsoft.AspNetCore.Mvc;
+
+public interface IExportService
+{
+    Eff<IActionResult> ExportScores();
+}
+
+public sealed class ExportsController(IExportService service) : ControllerBase
+{
+    [HttpGet("/scores/export")]
+    public Task<IActionResult> Export() =>
+        service.ExportScores().RunToStreamingResultAsync(HttpContext);
+}
+```
+
+Resources stay open until the response finishes, and a client disconnect cancels the effect. MVC already disposes the stream of a `FileStreamResult`, so do not register that same stream with `use()`. Keep unrelated transactions and connections out of this longer scope. See the [streaming tests](Codehard.Functional.AspNetCore.Tests/StreamingResultTests.cs).
+
+### Upgrade an MVC app to preview.3
+
+These changes compile without a warning. Check for them before upgrading.
+
+1. `Error.New(404, "...")` and `errors.Flatten(400)` now return HTTP 500. Use `MapFailToNotFound()`, `errors.Flatten(HttpStatusCode.BadRequest)` or an `IHttpErrorMapper`.
+2. An `Eff<Option<T>>` now returns the inner value, or HTTP 404 for `None`. Update clients that read `isSome` or `case` from the previous JSON.
 
 ## Compose EF Core operations
 
@@ -143,11 +196,26 @@ Console.WriteLine(orderId); // 1 in a fresh database
 
 Use a context scoped to the unit of work. `Save()` persists **all pending changes** on that context. The caller owns any transaction, and recovering from an error does not undo earlier saves. See the [workflow tests](Codehard.Functional.EntityFramework.Tests/DbMonadTests.cs) and [cancellation tests](Codehard.Functional.EntityFramework.Tests/DbMonadRegressionTests.cs).
 
-For optional columns, map the public property with `HasOptionProperty` and a nullable backing field and call `AddOptionalTranslator()` after selecting the provider. The [Option query guide](Codehard.Functional.EntityFramework/OptionQueries.md) covers `Select`, `Map`, `Bind` and migration from `OptionConverter<int>`, which writes both `None` and `Some(0)` as zero.
+## Map Option and Seq in EF Core
+
+For optional columns, map the public property with `HasOptionProperty` and a nullable backing field and call `AddOptionalTranslator()` after selecting the provider. Presence tests, comparisons, `Map`, `Bind`, `IfNone`, `Match`, sorting and membership then run in SQL.
+
+```csharp
+Option<int>[] wanted = [Option<int>.None, 0];
+var names = await db.Players
+    .Where(x => wanted.Contains(x.Score) || x.Score.Exists(n => n > 100))
+    .OrderBy(x => x.Score)
+    .Select(x => x.Name.IfNone("Unknown"))
+    .ToListAsync();
+```
+
+Use `ToNullable()` on value types for `GroupBy`, `Join`, `Min` and `Max`. Those operators do not accept an Option key. The [Option query guide](Codehard.Functional.EntityFramework/OptionQueries.md) lists the supported and unsupported forms, how fallbacks are evaluated, and migration from `OptionConverter<int>`, which writes both `None` and `Some(0)` as zero.
+
+For a child collection exposed as `Seq<T>`, map it once with `HasManySeq(o => o.Lines)` and load it with `IncludeSeq(o => o.Lines)`. The entity needs a private `SeqNavigation<T>` adapter. The [Seq navigation guide](Codehard.Functional.EntityFramework/SeqNavigation.md) shows the complete record, mapping and replacement.
 
 ## Run focused tests
 
-From the repository root, these projects cover the examples above. The EF tests use SQLite. For the full suite and the PostgreSQL requirement for Marten, see [Build and test from source](../../README.md#build-and-test-from-source).
+From the repository root, these projects cover the examples above. The EF tests use SQLite by default. For the full suite and the PostgreSQL requirement for Marten, see [Build and test from source](../../README.md#build-and-test-from-source).
 
 ```sh
 dotnet test src/Codehard.Functional/Codehard.Functional.Tests
