@@ -11,18 +11,29 @@ public sealed class DbQuery<TContext, T> where TContext : DbContext
 
     internal DbQuery(Func<TContext, IQueryable<T>> build) => this.build = build;
 
+    /// <summary>Compose additional EF operators, optionally changing the element type.</summary>
+    /// <remarks>
+    /// Each execution passes the current context's query to <paramref name="compose"/>.
+    /// Return an EF query and leave materialization to ToListDb.
+    /// </remarks>
+    public DbQuery<TContext, TResult> With<TResult>(Func<IQueryable<T>, IQueryable<TResult>> compose)
+    {
+        ArgumentNullException.ThrowIfNull(compose);
+        return new(ctx => compose(build(ctx)));
+    }
+
     /// <summary>Apply a predicate through the EF query provider.</summary>
     public DbQuery<TContext, T> Where(Expression<Func<T, bool>> predicate)
     {
         ArgumentNullException.ThrowIfNull(predicate);
-        return new(ctx => build(ctx).Where(predicate));
+        return With(query => query.Where(predicate));
     }
 
     /// <summary>Project the query before materialization.</summary>
     public DbQuery<TContext, TResult> Select<TResult>(Expression<Func<T, TResult>> selector)
     {
         ArgumentNullException.ThrowIfNull(selector);
-        return new(ctx => build(ctx).Select(selector));
+        return With(query => query.Select(selector));
     }
 
     /// <summary>Return a workflow that executes the query asynchronously with the current IO token.</summary>

@@ -120,6 +120,111 @@ public sealed class DbOperationsTests
     }
 
     [Fact]
+    public async Task WithDefersNoTrackingOrderingAndPagingUntilEachRun()
+    {
+        await using var db = new Store();
+        await db.Initialize();
+        db.AddRange(Enumerable.Range(1, 4).Select(id => new Order { Id = id, Description = "Draft" }));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        db.Reads.Commands.Clear();
+
+        var calls = 0;
+        var page = Db<Store>.Query<Order>()
+            .Where(o => o.Id > 1)
+            .With(q =>
+            {
+                calls++;
+                return q.AsNoTracking().OrderByDescending(o => o.Id).Skip(1).Take(2);
+            })
+            .ToListDb()
+            .Run(db);
+
+        Assert.Equal(0, calls);
+        Assert.Empty(db.Reads.Commands);
+        using var env = EnvIO.New();
+        var rows = await page.RunAsync(env);
+
+        Assert.Equal(new[] { 3, 2 }, rows.Select(o => o.Id));
+        Assert.Empty(db.ChangeTracker.Entries());
+        var command = Assert.Single(db.Reads.Commands);
+        Assert.Equal(env.Token, command.Token);
+        Assert.Contains("ORDER BY", command.Sql);
+        Assert.Contains("LIMIT", command.Sql);
+        Assert.Contains("OFFSET", command.Sql);
+
+        await page.RunAsync(env);
+        Assert.Equal(2, calls);
+        Assert.Equal(2, db.Reads.Commands.Count);
+    }
+
+    [Fact]
+    public async Task WithCanChangeElementTypeAndComposeWithWhereAndSelect()
+    {
+        await using var db = new Store();
+        await db.Initialize();
+        db.AddRange(new Order { Description = "A" }, new Order { Description = "Draft" });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var lengths = Db<Store>.Query<Order>()
+            .With(q => q.Select(o => o.Description))
+            .Where(description => description.Length > 1)
+            .Select(description => description.Length)
+            .ToListDb();
+
+        Assert.Equal(5, Assert.Single(await lengths.Run(db).RunAsync()));
+        Assert.Empty(db.ChangeTracker.Entries());
+    }
+
+    [Fact]
+    public void WithRejectsNullCompositionImmediately()
+    {
+        Assert.Throws<ArgumentNullException>(() => Db<Store>.Query<Order>().With<Order>(null!));
+    }
+
+    [Fact]
+    public async Task WhereReadsCapturedValuesAtExecutionWhileFindKeepsTheOriginalKey()
+    {
+        await using var db = new Store();
+        await db.Initialize();
+        db.AddRange(new Order { Id = 1, Description = "A" }, new Order { Id = 2, Description = "B" });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var key = 1;
+        var find = Db<Store>.Find<Order>(key).Run(db);
+        var query = Db<Store>.Query<Order>().Where(o => o.Id == key).ToListDb().Run(db);
+        key = 2;
+
+        Assert.Equal(1, (await find.RunAsync()).IfNone(() => throw new Exception("Expected order 1")).Id);
+        Assert.Equal(2, Assert.Single(await query.RunAsync()).Id);
+        key = 1;
+        Assert.Equal(1, Assert.Single(await query.RunAsync()).Id);
+    }
+
+    [Fact]
+    public async Task DefaultTrackingPersistsEditsAndFindSeesPendingDeletes()
+    {
+        await using var db = new Store();
+        await db.Initialize();
+        db.Add(new Order { Id = 1, Description = "Draft" });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var order = Assert.Single(await Db<Store>.Query<Order>().ToListDb().Run(db).RunAsync());
+        order.Description = "Paid";
+        await Db<Store>.Save().Run(db).RunAsync();
+        Assert.Equal("Paid", (await db.Set<Order>().AsNoTracking().SingleAsync()).Description);
+
+        db.Remove(order);
+        var find = Db<Store>.Find<Order>(order.Id).Run(db);
+        Assert.Same(order, (await find.RunAsync()).IfNone(() => throw new Exception("Expected pending delete")));
+        await Db<Store>.Save().Run(db).RunAsync();
+        Assert.True((await find.RunAsync()).IsNone);
+    }
+
+    [Fact]
     public async Task CancellationDuringQueryStopsTheFollowingSave()
     {
         await using var db = new Store();
@@ -161,7 +266,7 @@ public sealed class DbOperationsTests
     private sealed class Order
     {
         public int Id { get; set; }
-        public required string Description { get; init; }
+        public required string Description { get; set; }
     }
 
     private sealed record Line(int OrderId, int Number);
