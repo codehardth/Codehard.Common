@@ -95,6 +95,32 @@ Existing manual mappings continue to work with string-based `Include`.
 Switch to `HasManySeq` to register the association used by `IncludeSeq`.
 No extra DbContext options or query interceptors are required.
 
+### Inheritance and shared types
+
+Inherited properties and virtual overrides use the same sequence mapping.
+The adapter can be private on the base class that declares the sequence.
+A property hidden with `new` has its own identity. Give it a distinct adapter
+and register it with `HasManySeq` on the derived entity. Without that mapping,
+`IncludeSeq` throws before executing the query. This prevents a caller from
+mistaking the hidden, empty sequence for the loaded base collection.
+
+For a shared CLR type, start the query with the mapped entity name, for
+example `db.Set<Order>("Named").IncludeSeq(o => o.Lines)`.
+
+### Compiled queries
+
+`EF.CompileQuery` and `EF.CompileAsyncQuery` cannot translate an `IncludeSeq`
+call inside the compiled expression. Use EF Core's native `Include` with
+the mapped adapter name in those expressions. The following example uses an
+`OrderContext` and the `Order` mapping above.
+
+```csharp
+var getOrder = EF.CompileAsyncQuery((OrderContext db, int id) =>
+    db.Set<Order>().AsNoTracking()
+        .Include(Order.LinesName)
+        .Single(o => o.Id == id));
+```
+
 ## Persist a complete replacement
 
 `ReplaceChildren` is an extension from
