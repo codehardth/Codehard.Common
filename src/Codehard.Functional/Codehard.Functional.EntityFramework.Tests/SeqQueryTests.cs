@@ -83,7 +83,7 @@ public sealed class SeqQueryTests : IDisposable
             Large = o.Lines.Exists(l => l.Quantity > 10)
         });
         var sql = query.ToQueryString();
-        Assert.Contains("COUNT(", sql);
+        Assert.Contains("COUNT(", sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("EXISTS", sql);
         var rows = query.ToArray();
         Assert.Equal(new[] { 0, 1, 2, 2 }, rows.Select(r => r.Count));
@@ -100,7 +100,7 @@ public sealed class SeqQueryTests : IDisposable
         var query = Orders.OrderByDescending(o => o.Lines.Filter(l => l.Quantity > 10).Count)
             .ThenBy(o => o.Id)
             .Select(o => new { o.Id, Count = o.Lines.Where(l => l.Quantity > 10).Length });
-        Assert.Contains("COUNT(", query.ToQueryString());
+        Assert.Contains("COUNT(", query.ToQueryString(), StringComparison.OrdinalIgnoreCase);
         var rows = query.ToArray();
         Assert.Equal(new[] { 4, 3, 1, 2 }, rows.Select(r => r.Id));
         Assert.Equal(new[] { 2, 1, 0, 0 }, rows.Select(r => r.Count));
