@@ -1,4 +1,5 @@
 ﻿using Codehard.Functional.Logger;
+using Microsoft.AspNetCore.Http;
 
 namespace Codehard.Functional.AspNetCore;
 
@@ -131,5 +132,37 @@ public static class ControllerExtensions
             fin.MatchToResult(
                 successStatusCode: successStatusCode,
                 logger: logger);
+    }
+
+    /// <summary>
+    /// Run an effect whose action result needs its resources while writing the response.
+    /// </summary>
+    /// <remarks>
+    /// ASP.NET Core disposes the effect environment when the request finishes.
+    /// Use RequestAborted for streaming work. When MVC owns the stream (for example,
+    /// FileStreamResult), avoid registering the same stream for disposal with the effect.
+    /// </remarks>
+    public static async Task<IActionResult> RunToStreamingResultAsync<T>(
+        this Eff<T> eff,
+        HttpContext httpContext,
+        ILogger? logger = default)
+        where T : IActionResult
+    {
+        ArgumentNullException.ThrowIfNull(httpContext);
+
+        var env = EnvIO.New(token: httpContext.RequestAborted);
+        try
+        {
+            // Transfer ownership before running the effect, including its failure path.
+            httpContext.Response.RegisterForDispose(env);
+        }
+        catch
+        {
+            env.Dispose();
+            throw;
+        }
+
+        var fin = await eff.RunAsync(env);
+        return fin.MatchToResult(logger: logger);
     }
 }
