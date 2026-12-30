@@ -7,6 +7,7 @@ a reference to `Codehard.Functional.EntityFramework`.
 ```csharp
 using Codehard.Functional.EntityFramework;
 using LanguageExt;
+using Microsoft.EntityFrameworkCore;
 
 public sealed record OrderLine(string Sku)
 {
@@ -16,13 +17,13 @@ public sealed record OrderLine(string Sku)
 
 public sealed record Order
 {
-    public const string LinesNavigation = nameof(LineItems);
+    public const string LinesName = nameof(LinesNavigation);
     private Seq<OrderLine> lines = Seq<OrderLine>.Empty;
 
     public int Id { get; init; }
     public Seq<OrderLine> Lines => lines;
 
-    private ICollection<OrderLine> LineItems =>
+    private ICollection<OrderLine> LinesNavigation =>
         new SeqNavigation<OrderLine>(() => lines, value => lines = value);
 
     public Order AddLine(OrderLine line) => this with { lines = lines.Add(line) };
@@ -37,28 +38,62 @@ equal values can be tracked separately.
 
 ## Configure and query
 
-In `OnModelCreating`, ignore the public sequence and map the private property.
+In `OnModelCreating`, select the public sequence. `HasManySeq` ignores that
+property and maps the adapter named after it with the suffix `Navigation`.
+It returns EF Core's collection builder so the relationship can be configured
+with the usual fluent API.
 
 ```csharp
-var orders = modelBuilder.Entity<Order>();
-orders.Ignore(o => o.Lines);
-orders.HasMany<OrderLine>(Order.LinesNavigation)
+modelBuilder.Entity<Order>()
+    .HasManySeq(o => o.Lines)
     .WithOne()
     .HasForeignKey(l => l.OrderId);
 ```
 
-Use the mapped name for `Include` and SQL predicates. Direct
-`Include(o => o.Lines)` and translation of LanguageExt sequence methods
-are outside the scope of this adapter.
+Use `IncludeSeq` to load the collection in a tracking or no-tracking query.
+It uses the mapping in the current EF model and returns an EF include query
+that also supports `ThenInclude` for related entities on the child.
+
+```csharp
+var orders = await db.Set<Order>()
+    .AsNoTracking()
+    .Where(o => o.Id == id)
+    .IncludeSeq(o => o.Lines)
+    .ToListAsync();
+```
+
+Both helpers require a direct property selector. Each sequence needs its own
+readable `ICollection<T>` adapter. Use `IncludeSeq` on an EF Core entity query
+before projecting to a DTO. The public sequence stays ignored, so direct
+`Include(o => o.Lines)` and SQL translation of LanguageExt sequence methods
+remain outside this API. Use `EF.Property` with the mapped name for predicates.
 
 ```csharp
 var matching = await db.Set<Order>()
-    .Where(o => EF.Property<ICollection<OrderLine>>(o, Order.LinesNavigation)
+    .Where(o => EF.Property<ICollection<OrderLine>>(o, Order.LinesName)
         .Any(l => l.Sku == sku))
-    .Include(Order.LinesNavigation)
+    .IncludeSeq(o => o.Lines)
     .AsNoTracking()
     .ToListAsync();
 ```
+
+### Existing adapters with a custom name
+
+For a private property called `LineItems`, keep the existing
+`public const string LinesNavigation = nameof(LineItems);` on the record.
+Replace the manual `Ignore` and `HasMany` calls with this mapping. The
+`IncludeSeq(o => o.Lines)` call stays the same.
+
+```csharp
+modelBuilder.Entity<Order>()
+    .HasManySeq(o => o.Lines, Order.LinesNavigation)
+    .WithOne()
+    .HasForeignKey(l => l.OrderId);
+```
+
+Existing manual mappings continue to work with string-based `Include`.
+Switch to `HasManySeq` to register the association used by `IncludeSeq`.
+No extra DbContext options or query interceptors are required.
 
 ## Persist a complete replacement
 
@@ -71,12 +106,12 @@ the collection. For a root-only edit, call `ApplyScalarChanges` and omit
 
 ```csharp
 var before = await db.Set<Order>().AsNoTracking()
-    .Include(Order.LinesNavigation).SingleAsync(o => o.Id == id);
+    .IncludeSeq(o => o.Lines).SingleAsync(o => o.Id == id);
 var desired = before.AddLine(new OrderLine("SKU-42"));
 
 var tracked = await db.Set<Order>()
-    .Include(Order.LinesNavigation).SingleAsync(o => o.Id == id);
-db.Entry(tracked).Collection<OrderLine>(Order.LinesNavigation)
+    .IncludeSeq(o => o.Lines).SingleAsync(o => o.Id == id);
+db.Entry(tracked).Collection<OrderLine>(Order.LinesName)
     .ReplaceChildren(desired.Lines);
 await db.SaveChangesAsync();
 ```
