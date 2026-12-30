@@ -1,10 +1,11 @@
 using LanguageExt;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Xunit;
 
 namespace Codehard.Functional.EntityFramework.Tests;
 
-public class OptionQueryTests : IDisposable
+public partial class OptionQueryTests : IDisposable
 {
     private readonly OptionsContext db = new();
     private IQueryable<Sample> Rows => db.Set<Sample>();
@@ -742,6 +743,8 @@ public class OptionQueryTests : IDisposable
         Assert.Equal(1, db.Set<Ranked>().Single(x => x.Rank == 42).Id);
         Assert.Throws<InvalidOperationException>(() =>
             db.Set<HiddenRank>().Where(x => x.Rank.IsSome).ToQueryString());
+        Assert.Throws<InvalidOperationException>(() =>
+            db.Set<HiddenRank>().Where(x => x.Rank.ToNullable() == 42).ToQueryString());
         Assert.True(db.Set<HiddenRank>().Select(x => x.Rank).Single().IsNone);
     }
 
@@ -814,6 +817,8 @@ public class OptionQueryTests : IDisposable
 
     private sealed class OptionsContext : Microsoft.EntityFrameworkCore.DbContext
     {
+        public List<string> Commands { get; } = new();
+
         protected override void OnConfiguring(DbContextOptionsBuilder options)
         {
             var connection = Environment.GetEnvironmentVariable("OPTION_TEST_CONNECTION");
@@ -824,11 +829,25 @@ public class OptionQueryTests : IDisposable
                 case "SqlServer": options.UseSqlServer(connection); break;
                 default: throw new InvalidOperationException("Unknown OPTION_TEST_PROVIDER");
             }
+            options.LogTo((id, _) => id == RelationalEventId.CommandExecuted,
+                e => Commands.Add(((CommandExecutedEventData)e).Command.CommandText));
             options.AddOptionalTranslator();
         }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
+            var tpt = modelBuilder.Entity<Named<TptEntry>>();
+            tpt.UseTptMappingStrategy().ToTable("NamedBase");
+            tpt.Property(x => x.Id).ValueGeneratedNever();
+            tpt.HasOptionProperty(x => x.Label);
+            modelBuilder.Entity<TptEntry>();
+
+            var tpc = modelBuilder.Entity<Named<TpcEntry>>();
+            tpc.UseTpcMappingStrategy();
+            tpc.Property(x => x.Id).ValueGeneratedNever();
+            tpc.HasOptionProperty(x => x.Label);
+            modelBuilder.Entity<TpcEntry>();
+
             var ranked = modelBuilder.Entity<Ranked>();
             ranked.Property(x => x.Id).ValueGeneratedNever();
             ranked.HasOptionProperty(x => x.Rank, "_rank");
@@ -842,6 +861,7 @@ public class OptionQueryTests : IDisposable
             entity.HasOptionProperty(x => x.Token);
             entity.HasOptionProperty(x => x.Price);
             entity.HasOptionProperty(x => x.Name);
+            entity.HasOptionProperty(x => x.State).HasConversion<string>();
         }
     }
 
@@ -880,12 +900,14 @@ public class OptionQueryTests : IDisposable
         private string? name;
         private Guid? token;
         private decimal? price;
+        private Status? state = null;
 
         public int Id { get; set; }
         public Option<int> Score => Prelude.Optional(_score);
         public Option<string> Name => Prelude.Optional(name);
         public Option<Guid> Token => Prelude.Optional(token);
         public Option<decimal> Price => Prelude.Optional(price);
+        public Option<Status> State => Prelude.Optional(state);
 
         private Sample() { }
 

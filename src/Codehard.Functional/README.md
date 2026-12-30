@@ -209,7 +209,18 @@ var names = await db.Players
     .ToListAsync();
 ```
 
-Use `ToNullable()` on value types for `GroupBy`, `Join`, `Min` and `Max`. Those operators do not accept an Option key. The [Option query guide](Codehard.Functional.EntityFramework/OptionQueries.md) lists the supported and unsupported forms, how fallbacks are evaluated, and migration from `OptionConverter<int>`, which writes both `None` and `Some(0)` as zero.
+Use `ToNullable()` for `GroupBy`, `Join`, `Min`, `Max` and as the target of `ExecuteUpdateAsync`. Those operations do not accept an Option directly. The method works for both `Option<int>` and `Option<string>` when you import `LanguageExt` and `Microsoft.EntityFrameworkCore`.
+
+```csharp
+var groups = await db.Players.GroupBy(x => x.Name.ToNullable())
+    .Select(g => new { Name = g.Key, Count = g.Count() }).ToListAsync();
+
+await db.Players.Where(x => x.Id == id).ExecuteUpdateAsync(u => u
+    .SetProperty(x => x.Score.ToNullable(), 0)
+    .SetProperty(x => x.Name.ToNullable(), (string?)null));
+```
+
+The update writes `Some(0)` and `None` in one command. The [Option query guide](Codehard.Functional.EntityFramework/OptionQueries.md) lists the supported and unsupported forms, how fallbacks are evaluated, and migration from `OptionConverter<int>`, which writes both `None` and `Some(0)` as zero.
 
 For a child collection exposed as `Seq<T>`, map it once with `HasManySeq(o => o.Lines)` and load it with `IncludeSeq(o => o.Lines)`. The entity needs a private `SeqNavigation<T>` adapter. The [Seq navigation guide](Codehard.Functional.EntityFramework/SeqNavigation.md) shows the complete record, mapping and replacement.
 
