@@ -8,7 +8,7 @@
         <Description>A library contains common code related to functional programming based on LanguageExt.</Description>
         <PackageProjectUrl>https://github.com/codehardth/Codehard.Functional</PackageProjectUrl>
         <RepositoryUrl>https://github.com/codehardth/Codehard.Functional</RepositoryUrl>
-        <PackageReleaseNotes>FirstOrNone now returns None for empty value-type sequences and preserves real default values.</PackageReleaseNotes>
+        <PackageReleaseNotes>FirstOrNone now returns None for a null source in both overloads. In 4.0.0-preview.2 a null source threw ArgumentNullException.</PackageReleaseNotes>
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
         <LangVersion>latest</LangVersion>
     </PropertyGroup>

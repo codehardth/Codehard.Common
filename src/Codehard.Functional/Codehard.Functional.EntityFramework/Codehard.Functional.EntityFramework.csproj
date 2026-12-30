@@ -8,7 +8,9 @@
         <Description>A functional extensions for Entity Framework.</Description>
         <PackageProjectUrl>https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Functional</PackageProjectUrl>
         <RepositoryUrl>https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Functional</RepositoryUrl>
-        <PackageReleaseNotes>Targets .NET 10 and migrates to LanguageExt.Core 5.0.0-beta-78. Adds typed Db workflows and updates Option queries for EF Core 10.</PackageReleaseNotes>
+        <PackageReleaseNotes>Adds Option query translation and LanguageExt Seq navigations for EF Core 10.
+- Translate ToNullable, Equals, IfNone, Match, alternatives, membership and composed Option projections to SQL. Options declared on a mapped base entity also work through derived types. See OptionQueries.md for unsupported forms.
+- Map a Seq property with HasManySeq and load it with IncludeSeq, or use SeqNavigation directly. See SeqNavigation.md.</PackageReleaseNotes>
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
         <LangVersion>latest</LangVersion>
     </PropertyGroup>
