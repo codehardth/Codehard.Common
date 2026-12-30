@@ -4,13 +4,21 @@
         <TargetFramework>net10.0</TargetFramework>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
-        <Version>4.0.0-preview.2</Version>
+        <Version>4.0.0-preview.3</Version>
         <Description>A library contains common code related to functional programming in ASP.NET Core based on LanguageExt.</Description>
         <PackageProjectUrl>https://github.com/codehardth/Codehard.Functional</PackageProjectUrl>
         <RepositoryUrl>https://github.com/codehardth/Codehard.Functional</RepositoryUrl>
-        <PackageReleaseNotes>RunToResult and RunToResultAsync now dispose effect resources before returning the action result.</PackageReleaseNotes>
+        <PackageReleaseNotes>Add RunToStreamingResultAsync to keep effect resources alive while ASP.NET Core streams the response.</PackageReleaseNotes>
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
         <LangVersion>latest</LangVersion>
+    </PropertyGroup>
+
+    <PropertyGroup>
+        <PackageReleaseNotes>$(PackageReleaseNotes)
+Breaking changes for MVC callers
+- Error.New(404, ...) and errors.Flatten(400) still compile but return HTTP 500 by default. Review numeric codes before upgrading. Use MapFailToNotFound(), errors.Flatten(HttpStatusCode.BadRequest), or an IHttpErrorMapper for explicit HTTP responses.
+- RunToResult and RunToResultAsync now unwrap Some and return HTTP 404 for None when running Eff&lt;Option&lt;T&gt;&gt;. Update clients that read isSome or case from the former JSON wrapper.
+- Flatten now joins error messages with the requested separator instead of printing a sequence with a leading separator.</PackageReleaseNotes>
     </PropertyGroup>
 
     <ItemGroup>

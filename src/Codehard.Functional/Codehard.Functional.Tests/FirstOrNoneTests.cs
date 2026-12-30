@@ -26,8 +26,44 @@ public class FirstOrNoneTests
     }
 
     [Fact]
-    public void NullSequenceIsRejected() =>
-        Assert.Throws<ArgumentNullException>(() => ((IEnumerable<int>)null!).FirstOrNone());
+    public void NullSequenceReturnsNone()
+    {
+        IEnumerable<int>? numbers = null;
+        IEnumerable<string>? names = null;
+
+        Assert.True(numbers.FirstOrNone().IsNone);
+        Assert.True(names.FirstOrNone().IsNone);
+    }
+
+    [Fact]
+    public void NullSequenceWithPredicateReturnsNoneWithoutCallingPredicate()
+    {
+        IEnumerable<int>? numbers = null;
+        IEnumerable<string>? names = null;
+
+        Assert.True(numbers.FirstOrNone(_ => throw new InvalidOperationException()).IsNone);
+        Assert.True(names.FirstOrNone(_ => throw new InvalidOperationException()).IsNone);
+    }
+
+    [Fact]
+    public void PredicateSkipsNullElementsAndStopsAtFirstMatch()
+    {
+        var values = new string?[] { null, "skip", "match", "later" };
+        var visited = new List<string?>();
+
+        var result = values.FirstOrNone(value =>
+        {
+            visited.Add(value);
+            return value == "match";
+        });
+
+        Assert.Equal(Some<string?>("match"), result);
+        Assert.Equal(new[] { "skip", "match" }, visited);
+    }
+
+    [Fact]
+    public void PredicatePreservesMatchingZero() =>
+        Assert.Equal(Some(0), new[] { 1, 0, 2 }.FirstOrNone(n => n % 2 == 0));
 
     [Fact]
     public void StopsAfterFirstAndDisposesIterator()
