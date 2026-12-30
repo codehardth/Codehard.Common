@@ -4,7 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>4.0.0-preview.2</Version>
+    <Version>4.0.0-preview.3</Version>
     <Description>A library contains common code for convert F# types to LanguageExt types.</Description>
     <PackageProjectUrl>https://github.com/codehardth/Codehard.Functional</PackageProjectUrl>
     <RepositoryUrl>https://github.com/codehardth/Codehard.Functional</RepositoryUrl>
