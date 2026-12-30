@@ -1,0 +1,104 @@
+# Codehard.Infrastructure
+
+[Repository overview](../../README.md) · [Common](../Codehard.Common/README.md) · [Functional](../Codehard.Functional/README.md)
+
+Use these .NET 10 packages to persist domain models with EF Core 10. Choose a database provider separately. The examples below use SQLite.
+
+| NuGet package | Use it for |
+| --- | --- |
+| [Codehard.Infrastructure.EntityFramework](https://www.nuget.org/packages/Codehard.Infrastructure.EntityFramework/) · [source](Codehard.Infrastructure.EntityFramework/) | Domain type mappings, repositories, domain event interceptors, record updates and design-time context factories. |
+| [Codehard.Infrastructure.EntityFramework.Parser](https://www.nuget.org/packages/Codehard.Infrastructure.EntityFramework.Parser/) · [source](Codehard.Infrastructure.EntityFramework.Parser/) | A design-time factory that reads the connection string from `--connection` or `-c`. It brings in the EF package above. |
+
+For LanguageExt `Option<T>` columns and deferred `Db<TContext, A>` operations, see [Functional](../Codehard.Functional/README.md#compose-ef-core-operations).
+
+## Save a record edit
+
+In a .NET 10 console project, install the EF integration and provider.
+
+```sh
+dotnet add package Codehard.Infrastructure.EntityFramework --version 4.0.0-preview.2
+dotnet add package Microsoft.EntityFrameworkCore.Sqlite --version 10.0.16
+```
+
+Run this as `Program.cs`. Keeping the connection open preserves the in-memory SQLite database between queries. Clearing the tracker after seeding simulates a separate read.
+
+```csharp
+using System;
+using Codehard.Infrastructure.EntityFramework.Extensions;
+using Microsoft.EntityFrameworkCore;
+
+var options = new DbContextOptionsBuilder<ShopContext>()
+    .UseSqlite("Data Source=:memory:")
+    .Options;
+await using var db = new ShopContext(options);
+await db.Database.OpenConnectionAsync();
+await db.Database.EnsureCreatedAsync();
+
+db.Add(new Order(1, "Draft"));
+await db.SaveChangesAsync();
+db.ChangeTracker.Clear();
+
+var before = await db.Orders.AsNoTracking().SingleAsync();
+var after = before with { Description = "Confirmed" };
+db.ApplyScalarChanges(before, after);
+await db.SaveChangesAsync();
+
+var saved = await db.Orders.AsNoTracking().SingleAsync();
+Console.WriteLine($"{before.Description} -> {saved.Description}"); // Draft -> Confirmed
+
+public sealed record Order(int Id, string Description);
+
+public sealed class ShopContext(DbContextOptions<ShopContext> options) : DbContext(options)
+{
+    public DbSet<Order> Orders => Set<Order>();
+}
+```
+
+`ApplyScalarChanges` takes two complete snapshots with the same primary key. It uses the original values as the concurrency baseline for detached records. If the original is tracked, EF updates that instance in place. Use the returned entry's `Entity` for the next edit.
+
+## Choose the right operation
+
+| Intent | Operation | Important detail |
+| --- | --- | --- |
+| Insert a graph | `db.Add(order)` | Use foreign keys or tracked references for existing related rows. |
+| Edit a record | `db.ApplyScalarChanges(before, after)` | Include scalar foreign keys. A partial DTO can overwrite existing values. |
+| Replace a one-to-many collection | `db.Entry(order).Collection(x => x.Lines).ReplaceChildren(lines)` | Load the full collection on a tracked parent and pass the entire desired membership. |
+| Delete an order | `db.Remove(order)` | Call `SaveChangesAsync` to persist the change. |
+
+**An empty replacement unlinks every child.** A filtered `Include` can appear loaded while omitting rows. Use an unfiltered collection and check the relationship's orphan behavior. The [change tracking guide](Codehard.Infrastructure.EntityFramework/CHANGE_TRACKING.md) explains key matching, concurrency and replacing children in the same save.
+
+## Map a money value
+
+For a model with a [Money](../Codehard.Common/Codehard.Common.DomainModel/Types/Money.cs) property, import `Codehard.Infrastructure.EntityFramework.Extensions` and call `modelBuilder.Entity<Product>().MapMoneyPropertiesToOwnedEntity()` in `OnModelCreating`. The helper maps `Amount` and stores `Currency` as a string using `OwnsOne`. Treat the owned value separately from scalar edits. See the [mapping tests](Codehard.Infrastructure.EntityFramework.Tests/MoneyTypeTests.cs).
+
+## Configure a design-time factory
+
+Add `Codehard.Infrastructure.EntityFramework.Parser`, `Microsoft.EntityFrameworkCore.Design` and the `dotnet-ef` tool for migrations. Use matching EF Core 10 versions for the provider, design package and tool. With the `ShopContext` above, put this factory in a separate file.
+
+```csharp
+using Codehard.Infrastructure.EntityFramework;
+using Codehard.Infrastructure.EntityFramework.Parser;
+using Microsoft.EntityFrameworkCore;
+
+public sealed class ShopFactory : DesignTimeDbContextBaseWithParser<ShopContext>
+{
+    protected override void ConfigureOptions(
+        DbContextOptionsBuilder<ShopContext> builder,
+        MigrationOptions options) =>
+        builder.UseSqlite(options.ConnectionString);
+}
+```
+
+From the project directory, pass the factory arguments after `--`. The [base factory](Codehard.Infrastructure.EntityFramework/DesignTimeDbContextBase.cs) creates the context through its public `DbContextOptions<ShopContext>` constructor.
+
+```sh
+dotnet ef dbcontext info --context ShopContext -- --connection "Data Source=shop.db"
+```
+
+## Run the tests
+
+From the repository root, target the test project directly. The [area solution](Codehard.Infrastructure.sln) omits it.
+
+```sh
+dotnet test src/Codehard.Infrastructure/Codehard.Infrastructure.EntityFramework.Tests
+```
