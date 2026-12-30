@@ -52,12 +52,17 @@ var rule = new BahtAtLeast(200m);
 Console.WriteLine(rule.IsSatisfiedBy(prices[0])); // True
 Console.WriteLine(prices.Apply(rule).Count());   // 1
 
+IQueryable<Money> query = prices.AsQueryable().Apply(rule);
+Console.WriteLine(query.Count());                // 1
+
 public sealed class BahtAtLeast(decimal minimum)
     : ExpressionSpecification<Money>(
         price => price.Currency == Currency.Thb && price.Amount >= minimum);
 ```
 
-`Apply` evaluates `IsSatisfiedBy` for an `IEnumerable<T>`. For an `IQueryable<T>` and an `IExpressionSpecification<T>` it passes the expression to the query provider. Keep the expression translatable if you run it against a database. See [EF Core mappings](../Codehard.Infrastructure/README.md) for storing `Money`.
+On the array, `Apply` filters with `IsSatisfiedBy`. On `IQueryable<Money>`, it adds the rule's expression to the query. `Count()` executes it.
+
+`AsQueryable()` here still uses the in-memory provider. With EF Core, start from a mapped query and check that the database provider can translate the expression. See [EF Core mappings](../Codehard.Infrastructure/README.md) for storing `Money`.
 
 ### Generate specifications
 

@@ -15,6 +15,12 @@ Use `Option<T>` for a value that may be absent, `Fin<T>` for a completed operati
 | [Codehard.Functional.Marten](https://www.nuget.org/packages/Codehard.Functional.Marten/) · [source](Codehard.Functional.Marten/) | Query documents with `SingleOrNoneEff` and persist session changes with `SaveChangesEff`. |
 | [Codehard.Functional.FSharp](https://www.nuget.org/packages/Codehard.Functional.FSharp/) · [source](Codehard.Functional.FSharp/) | Convert an F# result with `ToFin` or `ToEff` by supplying an error mapper. |
 
+## Design principles
+
+- Keep domain decisions pure. Use `Option<T>` for expected absence and `Fin<T>` when a calculation can fail.
+- Return `Eff<T>` or `Db<TContext, T>` from operations that the caller needs to compose. Use `Map` for a pure transformation and LINQ `from` clauses to sequence dependent steps.
+- Run the composed workflow where the application owns the resources, such as `Program.cs` or a controller action. That caller supplies the context and cancellation token and decides how to present the result.
+
 ## Compose a lookup before running it
 
 A score file can be empty or contain one integer. Zero is a valid score. Extra lines indicate a data error.
@@ -33,12 +39,19 @@ using System;
 using System.IO;
 using System.Linq;
 using LanguageExt;
+using LanguageExt.Common;
 using static LanguageExt.Prelude;
+
+static Fin<int> ParseScore(string text) =>
+    int.TryParse(text, out var score)
+        ? Fin.Succ(score)
+        : Fin.Fail<int>(Error.New("Expected an integer score."));
 
 static Eff<Option<int>> LoadScore(string path) =>
     from lines in liftEff(() => File.ReadAllLines(path))
     from line in lines.SingleOrNoneEff()
-    select line.Map(text => int.Parse(text));
+    from score in line.Traverse(ParseScore).As().ToEff()
+    select score;
 
 var report = LoadScore("score.txt").Map(score =>
     score.Match(Some: n => $"Score: {n}", None: () => "No score"));
@@ -47,66 +60,88 @@ Fin<string> result = report.Run();
 Console.WriteLine(result);
 ```
 
-`LoadScore` returns an `Eff<Option<int>>`. The caller can add formatting with `Map` before opening the file. Only `report.Run()` starts the read, checks the line count and parses the score.
+`ParseScore` is a pure function. `Traverse` skips it for an empty file and propagates a parse failure for an invalid line. `ToEff()` lets the lookup compose that result with the file read.
+
+`LoadScore` returns an `Eff<Option<int>>`. Building `report` adds the display logic. Only `report.Run()` opens the file.
 
 | Input | Result |
 | --- | --- |
 | Empty file | `Succ(No score)` |
 | One line containing `0` | `Succ(Score: 0)` |
 | Two or more lines | Failure from `SingleOrNoneEff` |
-| Invalid integer or unreadable file | Failure from parsing or file I/O |
+| A single line containing `abc` | `Fail(Expected an integer score.)` |
+| Missing or unreadable file | File I/O failure |
 
 For an in-memory sequence where only the first item matters, [FirstOrNone](Codehard.Functional.Tests/FirstOrNoneTests.cs) returns an `Option<T>` directly.
 
 ## Return an MVC result
 
-In an ASP.NET Core controller with `Codehard.Functional.AspNetCore`, pass the request token to the asynchronous runner. This example uses a small in-memory lookup to show how to return 404 for a missing value.
+In an ASP.NET Core app with `Codehard.Functional.AspNetCore`, register your implementation of `IScoreService` with dependency injection. The service builds the lookup. The action runs it with the request token and maps the result to HTTP.
 
 ```csharp
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Codehard.Functional.AspNetCore;
 using LanguageExt;
 using Microsoft.AspNetCore.Mvc;
 
-public sealed class ScoresController : ControllerBase
+public interface IScoreService
+{
+    Eff<Option<int>> GetScore(int id);
+}
+
+public sealed class ScoresController(IScoreService service) : ControllerBase
 {
     [HttpGet("/scores/{id:int}")]
     public async Task<IActionResult> Get(int id, CancellationToken ct)
     {
-        var lookup = new[] { 0, 7 }.Where(score => score == id).SingleOrNoneEff();
         using var env = EnvIO.New(token: ct);
-        var result = await lookup.RunAsync(env);
+        Fin<Option<int>> result = await service.GetScore(id).RunAsync(env);
         return result.MatchToResult();
     }
 }
 ```
 
-The `Fin<Option<T>>` overload of `MatchToResult` maps `None` to HTTP 404. For a plain `Eff<T>`, return `await effect.RunToResultAsync(cancellationToken: ct)` directly. Use the explicit match above when you need the optional-result overload.
+Calling `MatchToResult()` on `Fin<Option<int>>` selects the overload that returns HTTP 404 for `None` and HTTP 200 for `Some`, including `Some(0)`. A failed lookup follows the error path. For a plain `Eff<T>`, use `await effect.RunToResultAsync(cancellationToken: ct)`. The generic runner does not apply the optional-result overload.
 
 **Streaming responses.** `RunToResult` and `RunToResultAsync` dispose their `EnvIO` before MVC executes the result. A stream acquired through that environment can be closed by the time MVC reads it. Open the stream during result execution or let the response own its lifetime. See the [controller lifetime tests](Codehard.Functional.AspNetCore.Tests/ControllerEffectLifetimeTests.cs).
 
 ## Compose EF Core operations
 
-Use `Codehard.Functional.EntityFramework` when several steps need the same context. This example uses the [ShopContext with an Orders set](../Codehard.Infrastructure/README.md#save-a-record-edit).
+Add `Codehard.Functional.EntityFramework` to the [SQLite example](../Codehard.Infrastructure/README.md#save-a-record-edit). Keep its `Order` and `ShopContext` types. In `OrderWorkflows.cs`, describe the insert and save as two steps on the same context.
 
 ```csharp
-using System.Threading.Tasks;
 using Codehard.Functional.EntityFramework.Monads;
-using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 
-public static class OrderQueries
+public static class OrderWorkflows
 {
-    public static async Task<int> CountOrders(ShopContext db)
-    {
-        var count = Db<ShopContext>.LiftAsync((ctx, ct) => ctx.Orders.CountAsync(ct));
-        return await count.Run(db).RunAsync();
-    }
+    private static Db<ShopContext, EntityEntry<Order>> AddOrder(string description) =>
+        Db<ShopContext>.LiftValueTask((ctx, ct) =>
+            ctx.Orders.AddAsync(new Order(0, description), ct));
+
+    public static Db<ShopContext, int> CreateOrder(string description) =>
+        from added in AddOrder(description)
+        from _ in Db<ShopContext>.Save()
+        select added.Entity.Id;
 }
 ```
 
-`Run(db)` supplies the context and returns `IO<int>`. `RunAsync()` executes it. For writes, compose `Db<ShopContext>.Save()` as a separate step. The caller owns the context and transaction. Recovering from a failure leaves tracked changes and earlier saves in place. See the [read, insert and save example](Codehard.Functional.EntityFramework.Tests/DbMonadTests.cs).
+In `Program.cs`, keep the database setup through `EnsureCreatedAsync()`. Replace the seeding and editing statements with the following code. Import `Codehard.Functional.EntityFramework.Monads` and `LanguageExt` at the top of the file.
+
+```csharp
+var workflow = OrderWorkflows.CreateOrder("Draft");
+var io = workflow.Run(db);
+
+using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+using var env = EnvIO.New(token: cts.Token);
+var orderId = await io.RunAsync(env);
+Console.WriteLine(orderId); // 1 in a fresh database
+```
+
+`Run(db)` supplies the context and returns `IO<int>`. The first change to the tracker happens during `RunAsync(env)`. EF generates the key on save, so the final `select` reads it after `Save()` succeeds. Running the workflow again inserts another order.
+
+Use a context scoped to the unit of work. `Save()` persists **all pending changes** on that context. The caller owns any transaction, and recovering from an error does not undo earlier saves. See the [workflow tests](Codehard.Functional.EntityFramework.Tests/DbMonadTests.cs) and [cancellation tests](Codehard.Functional.EntityFramework.Tests/DbMonadRegressionTests.cs).
 
 For optional columns, map the public property with `HasOptionProperty` and a nullable backing field and call `AddOptionalTranslator()` after selecting the provider. The [Option query guide](Codehard.Functional.EntityFramework/OptionQueries.md) covers `Select`, `Map`, `Bind` and migration from `OptionConverter<int>`, which writes both `None` and `Some(0)` as zero.
 

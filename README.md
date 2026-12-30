@@ -41,7 +41,7 @@ Use the .NET 10 SDK from the repository root. [Codehard.Core.sln](src/Codehard.C
 
 ```sh
 dotnet build src/Codehard.Core.sln -c Release
-dotnet test src/Codehard.Core.sln -c Release --no-build --filter "FullyQualifiedName!~Codehard.Functional.Marten.Tests"
+dotnet test src/Codehard.Core.sln -c Release --no-build --filter 'FullyQualifiedName!~Codehard.Functional.Marten.Tests'
 ```
 
 The filter skips the [Marten integration test](src/Codehard.Functional/Codehard.Functional.Marten.Tests/QueryableExtensionTests.cs). To include it, prepare a local PostgreSQL database named `marten_testing` with the test's connection settings and permission to create schemas, then remove the filter.
