@@ -48,18 +48,66 @@ var missing = await query.ToListAsync();
 
 ## Query shapes
 
-- Use IsSome and IsNone for presence tests. Equality compares the underlying
+- Use IsSome and IsNone for presence tests. Both `==` and typed `Equals(Option<T>)` compare the underlying
   scalar using the provider's normal EF null semantics and column collation.
 - For numeric comparisons, None sorts before Some. OrderBy and ThenBy on a
   configured property add an explicit null rank.
 - Use `x.Score.IfNone(-1)`, `x.Score.Match(n => n + 1, -1)`,
   `x.Score.Exists(n => n > 0)` and `x.Score.ForAll(n => n > 0)`.
   The predicate or selector must be an inline lambda the provider can translate.
-  Use a scalar fallback. Lazy delegates such as `() => -1` are unsupported.
+  Both scalar and zero-argument fallbacks work, including
+  `x.Score.IfNone(() => -x.Id)` and `x.Score.Match(n => n + 1, () => -1)`.
+- Use `x.Score | backup` to select the first present Option. If both are
+  missing the result is None. Some(0) and Some("") are present.
 - Use the existing EF.Functions string helpers for Option<string>.
-- Filter and sort before projecting the Option itself. A final
-  `Select(x => x.Score)` reads the scalar and constructs Option on the client.
-  Filtering and sorting remain in SQL.
+- A final `Select(x => x.Score)` reads the scalar and constructs Option on the client.
+
+### Fallback evaluation
+
+Use pure, inexpensive fallbacks. EF can extract a row-independent lambda
+such as `() => fallback` before the translator runs. Its value is then supplied
+as a query parameter on each execution, even when no row needs the fallback.
+A lambda referencing the current row stays in the SQL expression. Do not use
+side effects, I/O or exceptions to depend on per-row lazy execution.
+
+### Nullable keys and aggregates
+
+Use `ToNullable()` on an Option of a non-nullable value type when you need
+the database's nullable scalar semantics. The following queries keep None
+separate from Some(0). The minimum skips missing scores and returns null
+when there are no present scores. The simple nullable join excludes null keys.
+
+```csharp
+var min = await db.Customers.MinAsync(x => x.Score.ToNullable());
+var counts = await db.Customers.GroupBy(x => x.Score.ToNullable())
+    .Select(g => new { Score = g.Key, Count = g.Count() }).ToListAsync();
+var pairs = from a in db.Customers
+            join b in db.Customers on a.Score.ToNullable() equals b.Score.ToNullable()
+            select new { Left = a.Id, Right = b.Id };
+```
+
+### Membership and intermediate projections
+
+```csharp
+Option<int>[] keys = [Option<int>.None, 0];
+var selected = db.Customers.Where(x => keys.Contains(x.Score));
+var present = selected.Select(x => new { x.Id, Points = x.Score })
+    .Where(x => x.Points.IsSome)
+    .OrderBy(x => x.Points)
+    .Select(x => x.Points);
+
+var matches = db.Customers.Where(x => selected.Select(y => y.Score).Contains(x.Score));
+```
+
+With EF's default null semantics, membership matches None only if the source
+includes None. Arrays and lists are converted to nullable values on execution.
+A projected Option subquery uses `Any` with equality. The provider translates
+the resulting predicate. Custom comparers are unsupported.
+
+The translator inlines direct Option projections and anonymous members for
+ordinary non-indexed filters, ordering, further selectors and predicates
+such as `Any` and `Count`. Paging stays in the original order. For set operations,
+project a nullable scalar before combining sequences.
 
 ## Composing queries
 
@@ -78,24 +126,29 @@ var nextScores = db.Customers.Select(x =>
 ```
 
 Bind supports another configured Option, a supported chain, a captured Option,
-a conditional expression, or an inline Some or Optional factory. With two
-configured fields, a two-source query expression uses SelectMany. Both inputs
-must be present for the result to be present.
+a conditional expression, or an inline Some or Optional factory. A query expression
+can refer to earlier sources in later `from`, `where` and `let` clauses.
+All sources must be present even when the final selector returns a constant.
 
 ```csharp
-// Assume player.Score is Option<int> and player.Name is Option<string>.
+// Assume Score, Name and Price are Option<int>, Option<string> and Option<decimal>.
 var totals = players.Select(player =>
     (from score in player.Score
      from name in player.Name
-     select score + name.Length).IfNone(-1));
+     let adjusted = score + name.Length
+     where adjusted > 0
+     from price in player.Price
+     select adjusted + price).IfNone(-1m));
 ```
 
-The intermediate results use a single nullable scalar. Keep selectors pure
-and return non-null values from Map and Some. Use Bind to return None.
+Keep selectors pure and return non-null values from Map and Some. Use Bind
+to return None. The translator combines presence checks before emitting
+the final nullable scalar. Conditional branches and repeated uses can still
+repeat SQL expressions. Inspect `ToQueryString()` for hot queries.
+
 Nested wrappers such as Option<Option<int>>, nullable value types inside
-Option, arbitrary compiled delegates, grouping by the wrapper and custom
-comparers are outside this implementation. Long chains can repeat CASE
-expressions. Check ToQueryString() on the target provider for hot queries.
+Option, arbitrary compiled selectors and direct Option keys for grouping,
+joins and Min/Max are outside this implementation.
 
 ## Compatibility and migration
 

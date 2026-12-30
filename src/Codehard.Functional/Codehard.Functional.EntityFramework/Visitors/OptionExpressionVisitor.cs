@@ -8,7 +8,7 @@ using Microsoft.EntityFrameworkCore.Query;
 namespace Codehard.Functional.EntityFramework.Visitors;
 
 /// <summary>Rewrites configured Option members into operations on nullable EF properties.</summary>
-public class OptionExpressionVisitor : ExpressionVisitor
+public partial class OptionExpressionVisitor : ExpressionVisitor
 {
     private readonly QueryCompilationContext? compilation;
     private IModel? model;
@@ -35,7 +35,21 @@ public class OptionExpressionVisitor : ExpressionVisitor
     private Expression? OptionValue(Expression? option)
     {
         if (option == null || !IsOption(option.Type)) return null;
-        if (option is MethodCallExpression call) return Chain(call);
+        if (option is BinaryExpression { NodeType: ExpressionType.Or } alternative &&
+            alternative.Left.Type == option.Type && alternative.Right.Type == option.Type)
+        {
+            var left = OptionValue(alternative.Left);
+            var right = OptionValue(alternative.Right);
+            if (left == null && right == null) return null;
+            return Expression.Coalesce(left ?? BoundValue(alternative.Left, right!.Type),
+                right ?? BoundValue(alternative.Right, left!.Type));
+        }
+        if (option is MethodCallExpression call)
+        {
+            if (Chain(call) is not { } chain) return null;
+            var type = ColumnType(call.Type);
+            return Expression.Condition(chain.Present, Lift(Visit(chain.Value), type), Expression.Constant(null, type));
+        }
         if (option is not MemberExpression { Expression: { } owner } member) return null;
 
         var entity = model?.FindEntityType(owner.Type);
@@ -50,10 +64,6 @@ public class OptionExpressionVisitor : ExpressionVisitor
     private static Expression UnwrapValue(Expression value)
         => value.Type.IsValueType ? Expression.Property(value, nameof(Nullable<int>.Value)) : value;
 
-    private static Expression WhenPresent(Expression source, Expression result)
-        => Expression.Condition(Expression.NotEqual(source, Expression.Constant(null, source.Type)),
-            result, Expression.Constant(null, result.Type));
-
     private static Type ColumnType(Type option)
     {
         var type = option.GetGenericArguments()[0];
@@ -65,45 +75,60 @@ public class OptionExpressionVisitor : ExpressionVisitor
     private static Expression Lift(Expression value, Type type)
         => value.Type == type ? value : Expression.Convert(value, type);
 
-    private Expression? Chain(MethodCallExpression call)
+    // A query-syntax "let" or extra "from" carries an anonymous object between
+    // operators. Substitute its members before visiting the final scalar expression.
+    // Keeping presence separate also avoids wrapping every Map in another CASE.
+    private readonly record struct Parts(Expression Present, Expression Value)
+    {
+        public static Parts FromColumn(Expression column)
+            => new(Expression.NotEqual(column, Expression.Constant(null, column.Type)), UnwrapValue(column));
+    }
+
+    private Parts? Decompose(Expression option)
+    {
+        if (option is MethodCallExpression call) return Chain(call);
+        return OptionValue(option) is { } column ? Parts.FromColumn(column) : null;
+    }
+
+    private Parts? Chain(MethodCallExpression call)
     {
         if (call.Object == null || call.Method.DeclaringType != call.Object.Type ||
-            !IsOption(call.Object.Type) || call.Arguments.Count == 0 ||
+            !IsOption(call.Object.Type) || !IsOption(call.Type) || call.Arguments.Count == 0 ||
             call.Arguments[0] is not LambdaExpression { Parameters.Count: 1 } lambda ||
-            OptionValue(call.Object) is not { } source)
+            Decompose(call.Object) is not { } source)
             return null;
 
-        var outer = UnwrapValue(source);
-        var body = ReplacingExpressionVisitor.Replace(lambda.Parameters[0], outer, lambda.Body);
-
-        // Two "from" clauses compile to Bind followed by a two-argument projection.
+        // Reject unsupported intermediate shapes even if a later selector drops them.
+        _ = ColumnType(call.Type);
+        var body = ReplacingExpressionVisitor.Replace(lambda.Parameters[0], source.Value, lambda.Body);
         if (call.Method.Name == nameof(Option<int>.SelectMany) && call.Arguments.Count == 2 &&
-            call.Arguments[1] is LambdaExpression { Parameters.Count: 2 } selector)
+            IsOption(body.Type) && call.Arguments[1] is LambdaExpression { Parameters.Count: 2 } selector)
         {
-            var inner = BoundValue(body, ColumnType(body.Type));
+            var inner = BoundParts(body);
             var projected = new ReplacingExpressionVisitor(selector.Parameters,
-                new[] { outer, UnwrapValue(inner) }).Visit(selector.Body);
-            var value = Lift(Visit(projected), ColumnType(call.Type));
-            return WhenPresent(source, WhenPresent(inner, value));
+                new[] { source.Value, inner.Value }).Visit(selector.Body);
+            return new Parts(Expression.AndAlso(source.Present, inner.Present), projected);
         }
 
-        if (call.Arguments.Count != 1 || call.Method.Name is not
-            (nameof(Option<int>.Map) or nameof(Option<int>.Select) or nameof(Option<int>.Bind)
-                or nameof(Option<int>.Filter) or nameof(Option<int>.Where)))
-            return null;
-
-        var type = ColumnType(call.Type);
-        Expression result = call.Method.Name switch
+        if (call.Arguments.Count != 1) return null;
+        switch (call.Method.Name)
         {
-            nameof(Option<int>.Bind) => BoundValue(body, type),
-            nameof(Option<int>.Filter) or nameof(Option<int>.Where) =>
-                Expression.Condition(Visit(body), source, Expression.Constant(null, type)),
-            _ => Lift(Visit(body), type)
-        };
-
-        // This guard matters even for selectors that ignore their argument, e.g. Map(_ => 0).
-        return WhenPresent(source, result);
+            case nameof(Option<int>.Map):
+            case nameof(Option<int>.Select):
+                return new Parts(source.Present, body);
+            case nameof(Option<int>.Filter):
+            case nameof(Option<int>.Where):
+                return new Parts(Expression.AndAlso(source.Present, Visit(body)), source.Value);
+            case nameof(Option<int>.Bind) when IsOption(body.Type):
+                var bound = BoundParts(body);
+                return new Parts(Expression.AndAlso(source.Present, bound.Present), bound.Value);
+            default:
+                return null;
+        }
     }
+
+    private Parts BoundParts(Expression body)
+        => Decompose(body) ?? Parts.FromColumn(BoundValue(body, ColumnType(body.Type)));
 
     private Expression BoundValue(Expression body, Type type)
     {
@@ -149,6 +174,9 @@ public class OptionExpressionVisitor : ExpressionVisitor
     /// <inheritdoc />
     protected override Expression VisitBinary(BinaryExpression node)
     {
+        if (node.NodeType == ExpressionType.Or && OptionValue(node) is { } column)
+            return Project(node, column);
+
         if (node.Left.Type != node.Right.Type ||
             node.NodeType is not (ExpressionType.Equal or ExpressionType.NotEqual or
                 ExpressionType.LessThan or ExpressionType.LessThanOrEqual or
@@ -159,8 +187,8 @@ public class OptionExpressionVisitor : ExpressionVisitor
         var right = OptionValue(node.Right);
         if (left == null && right == null) return base.VisitBinary(node);
 
-        left ??= Operand(node.Left, right!.Type);
-        right ??= Operand(node.Right, left.Type);
+        left ??= BoundValue(node.Left, right!.Type);
+        right ??= BoundValue(node.Right, left.Type);
         if (node.NodeType is ExpressionType.Equal or ExpressionType.NotEqual)
             return Expression.MakeBinary(node.NodeType, left, right);
 
@@ -231,13 +259,26 @@ public class OptionExpressionVisitor : ExpressionVisitor
                     input, Expression.Quote(Expression.Lambda(body, selector.Parameters)));
         }
 
+        if (node.Method.DeclaringType == typeof(OptionExtensions) &&
+            node.Method.Name == nameof(OptionExtensions.ToNullable) &&
+            OptionValue(node.Arguments[0]) is { } nullable)
+            return nullable;
+
+        if (node.Method.Name == nameof(Enumerable.Contains) && CollectionContains(node) is { } contains)
+            return contains;
+
+        if (node is { Object: { } instance, Arguments.Count: 1 } && IsOption(instance.Type) &&
+            node.Method.Name == nameof(object.Equals) && !node.Method.IsGenericMethod &&
+            node.Arguments[0].Type == instance.Type)
+            return Visit(Expression.Equal(instance, node.Arguments[0]));
+
         if (OptionValue(node) is { } column) return Project(node, column);
 
         if (OptionValue(node.Object) is { } value)
         {
             if (node.Method.Name == nameof(Option<int>.IfNone) && node.Arguments.Count == 1 &&
-                node.Arguments[0].Type == node.Type)
-                return Expression.Coalesce(value, Visit(node.Arguments[0]));
+                node.Type != typeof(void))
+                return Expression.Coalesce(value, Fallback(node.Arguments[0], node.Type));
 
             if (node.Method.Name is not (nameof(Option<int>.Match) or nameof(Option<int>.Exists) or nameof(Option<int>.ForAll)))
                 return base.VisitMethodCall(node);
@@ -253,11 +294,7 @@ public class OptionExpressionVisitor : ExpressionVisitor
                 if (node.Method.Name == nameof(Option<int>.ForAll))
                     return Expression.OrElse(Expression.Not(hasValue), body);
                 if (node.Method.Name == nameof(Option<int>.Match) && node.Arguments.Count == 2)
-                {
-                    var fallback = node.Arguments[1];
-                    if (fallback.Type == node.Type)
-                        return Expression.Condition(hasValue, body, Visit(fallback));
-                }
+                    return Expression.Condition(hasValue, body, Fallback(node.Arguments[1], node.Type));
             }
         }
 
