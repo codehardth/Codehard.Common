@@ -73,7 +73,8 @@ internal sealed class SeqQueryVisitor(IModel model) : ExpressionVisitor
         // the client, where an unloaded navigation would look like an empty Seq.
         if (IsSeq(node.Type) && Source(node) != null)
             throw new NotSupportedException(
-                $"Unsupported query on '{node.Member.Name}'. Load the collection with IncludeSeq before using it in memory.");
+                $"Unsupported query on '{node.Member.Name}'. Use IncludeSeq, then call ToListAsync() " +
+                "before applying the unsupported operation in memory.");
 
         return base.VisitMember(node);
     }
@@ -88,9 +89,37 @@ internal sealed class SeqQueryVisitor(IModel model) : ExpressionVisitor
         if (items is not MemberExpression { Expression: { } owner, Member: PropertyInfo property })
             return null;
 
+        // A generic constraint or explicit upcast can hide the actual EF entity.
+        // Keep downcasts and user-defined conversions, which can change the value.
+        while (owner is UnaryExpression { NodeType: ExpressionType.Convert, Method: null } cast
+               && cast.Type.IsAssignableFrom(cast.Operand.Type))
+            owner = cast.Operand;
+
         var entity = owner is ParameterExpression parameter && namedRoots.TryGetValue(parameter, out var named)
             ? named
             : model.FindEntityType(owner.Type);
+        if (entity == null)
+            return null;
+
+        // Resolve the getter slot, not just the name. A derived class can hide
+        // the property that implements the interface with another mapped Seq.
+        if (property.DeclaringType is { IsInterface: true } contract && !entity.ClrType.IsInterface)
+        {
+            var map = entity.ClrType.GetInterfaceMap(contract);
+            var index = Array.IndexOf(map.InterfaceMethods, property.GetMethod);
+            if (index < 0)
+                return null;
+
+            var getter = map.TargetMethods[index];
+            var implementation = getter.DeclaringType!.GetProperties(BindingFlags.Instance |
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
+                .SingleOrDefault(p => p.GetMethod?.HasSameMetadataDefinitionAs(getter) == true);
+            if (implementation == null)
+                return null;
+
+            property = implementation;
+        }
+
         var adapter = SeqNavigationExtensions.FindMappedAdapter(entity, property);
         return adapter == null ? null : Expression.Property(Visit(owner), adapter);
     }

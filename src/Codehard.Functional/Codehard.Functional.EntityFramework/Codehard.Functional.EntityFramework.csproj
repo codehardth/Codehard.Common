@@ -8,7 +8,10 @@
         <Description>A functional extensions for Entity Framework.</Description>
         <PackageProjectUrl>https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Functional</PackageProjectUrl>
         <RepositoryUrl>https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Functional</RepositoryUrl>
-        <PackageReleaseNotes>Adds Option query translation and LanguageExt Seq navigations for EF Core 10.
+        <PackageReleaseNotes>4.0.0-preview.4: Register AddSeqTranslator() to translate predicates and counts over HasManySeq navigations.
+- Without AddSeqTranslator(), Select(o =&gt; o.Lines.Count) can silently return zero for every row when the collection is unloaded. Mapping and IncludeSeq alone do not enable translation. See SeqNavigation.md.
+
+4.0.0-preview.3: Adds Option query translation and LanguageExt Seq navigations for EF Core 10.
 - Translate ToNullable, Equals, IfNone, Match, alternatives, membership and composed Option projections to SQL. Options declared on a mapped base entity also work through derived types. See OptionQueries.md for unsupported forms.
 - Map a Seq property with HasManySeq and load it with IncludeSeq, or use SeqNavigation directly. See SeqNavigation.md.</PackageReleaseNotes>
         <GenerateDocumentationFile>true</GenerateDocumentationFile>

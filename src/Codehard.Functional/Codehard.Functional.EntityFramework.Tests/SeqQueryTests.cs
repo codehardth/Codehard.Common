@@ -185,12 +185,61 @@ public sealed class SeqQueryTests : IDisposable
         Assert.Throws<NotSupportedException>(() => query.ToQueryString());
     }
 
-    private sealed class Order
+    [Fact]
+    public void UnmappedBaseClassCastUsesConcreteNavigation()
     {
-        private Seq<Line> lines = Seq<Line>.Empty;
+        var query = Orders.OrderBy(o => o.Id).Select(o => ((OrderBase)o).Lines.Count);
+        Assert.Equal(new[] { 0, 1, 2, 2 }, query.ToArray());
+        Assert.Contains("COUNT(", query.ToQueryString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(db.ChangeTracker.Entries());
+    }
+
+    [Fact]
+    public void GenericInterfaceProjectionCountsInSql()
+    {
+        static IQueryable<int> Counts<T>(IQueryable<T> orders) where T : class, IHasLines =>
+            orders.Select(o => o.Lines.Count);
+
+        var query = Counts(Orders.OrderBy(o => o.Id));
+        Assert.Equal(new[] { 0, 1, 2, 2 }, query.ToArray());
+        Assert.Contains("COUNT(", query.ToQueryString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(db.ChangeTracker.Entries());
+    }
+
+    [Fact]
+    public void GenericInterfacePredicateUsesExists()
+    {
+        static IQueryable<T> LargeOrders<T>(IQueryable<T> orders) where T : class, IHasLines =>
+            orders.Where(o => o.Lines.Exists(l => l.Quantity > 10));
+
+        var query = LargeOrders(Orders).OrderBy(o => o.Id).Select(o => o.Id);
+        Assert.Contains("EXISTS", query.ToQueryString());
+        Assert.Equal(new[] { 3, 4 }, query.ToArray());
+    }
+
+    [Fact]
+    public void UnsupportedMapAfterIncludeExplainsWhenToMaterialize()
+    {
+        var query = Orders.IncludeSeq(o => o.Lines).Select(o => o.Lines.Map(l => l.Quantity));
+        var error = Assert.Throws<NotSupportedException>(() => query.ToQueryString());
+        Assert.Contains("ToListAsync()", error.Message);
+    }
+
+    private interface IHasLines
+    {
+        Seq<Line> Lines { get; }
+    }
+
+    private abstract class OrderBase : IHasLines
+    {
+        protected Seq<Line> lines = Seq<Line>.Empty;
+        public Seq<Line> Lines => lines;
+    }
+
+    private sealed class Order : OrderBase
+    {
         public const string Navigation = nameof(LineItems);
         public int Id { get; private set; }
-        public Seq<Line> Lines => lines;
         public Seq<Line> Unmapped => Seq<Line>.Empty;
         private ICollection<Line> LineItems => new SeqNavigation<Line>(() => lines, xs => lines = xs);
         public Order(int id) => Id = id;

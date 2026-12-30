@@ -95,6 +95,14 @@ Existing manual mappings continue to work with string-based `Include`.
 Switch to `HasManySeq` to register the association used by `IncludeSeq`.
 Mapping and eager loading alone need no additional options.
 
+> **Warning:** Register `AddSeqTranslator()` before using a mapped sequence in
+> a LINQ predicate or projection. Without it, EF can evaluate
+> `Select(o => o.Lines.Count)` in memory on an unloaded collection and
+> silently return **0 for every order**, even when rows exist. A predicate
+> such as `Where(o => o.Lines.Exists(l => l.Quantity > 0))` can instead
+> throw a translation error. `HasManySeq` and `IncludeSeq` do not register
+> the translator.
+
 ## Query a sequence in SQL
 
 Register the translator once on the context options. The same registration
@@ -140,10 +148,16 @@ lambdas with provider-translatable bodies. Scalar parameters may be captured.
 A captured delegate has no translatable expression body. The translator
 rejects unsupported uses of a mapped sequence, including returning the raw
 sequence in a projection. For operations such as `Take` or `Map`, load the
-collection with `IncludeSeq`, materialize the query, then run the operation
+collection with `IncludeSeq`, call `ToListAsync()`, then run the operation
 in memory. SQL ordering and null comparisons follow the EF provider.
 
 ### Inheritance and shared types
+
+With the translator enabled, a LINQ projection or predicate can access the
+mapped property via a base class or an interface constraint, for example
+`orders.Select(o => o.Lines.Count)` where `TOrder : class, IHasLines`
+and `orders` is an `IQueryable<TOrder>` of a concrete mapped type.
+The interface getter determines which implementation is queried.
 
 Inherited properties and virtual overrides use the same sequence mapping.
 The adapter can be private on the base class that declares the sequence.

@@ -146,13 +146,45 @@ public sealed class SeqNavigationHierarchyTests
         Assert.Equal(2, query.Single());
     }
 
+    [Fact]
+    public void InterfaceCastUsesBaseImplementationEvenWhenADerivedMappingHidesIt()
+    {
+        using var db = new SeparateStore();
+        var order = new HiddenOrder();
+        order.AddSpecialLine();
+        db.Seed(order);
+
+        var counts = db.Set<HiddenOrder>().Select(o => new
+        {
+            ViaInterface = ((IHasLines)o).Lines.Count,
+            ViaBase = ((Order)o).Lines.Count,
+            ViaDerived = o.Lines.Count
+        }).Single();
+        Assert.Equal(2, counts.ViaInterface);
+        Assert.Equal(2, counts.ViaBase);
+        Assert.Equal(1, counts.ViaDerived);
+    }
+
+    [Fact]
+    public void InterfaceCastPreservesNamedRoot()
+    {
+        using var db = new NamedStore();
+        db.Seed(new Order(), "Named");
+        Assert.Equal(2, db.Set<Order>("Named").Select(o => ((IHasLines)o).Lines.Count).Single());
+    }
+
     private sealed class Line
     {
         public int Id { get; set; }
         public int OrderId { get; set; }
     }
 
-    private class Order
+    private interface IHasLines
+    {
+        Seq<Line> Lines { get; }
+    }
+
+    private class Order : IHasLines
     {
         public const string Navigation = nameof(LinesNavigation);
         private Seq<Line> lines = Seq<Line>.Empty;
