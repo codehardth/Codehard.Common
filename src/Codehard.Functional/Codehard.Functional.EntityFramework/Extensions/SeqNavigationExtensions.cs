@@ -45,7 +45,7 @@ public static class SeqNavigationExtensions
             if (navigation[SequenceProperty] is not string mapped)
                 continue;
 
-            var sameProperty = mapped == sequence && navigation[SequenceDeclaringType] as Type == declaringType;
+            var sameProperty = mapped == sequence && navigation[SequenceDeclaringType] as string == declaringType.FullName;
             if (sameProperty && navigation.Name != navigationName)
                 throw new InvalidOperationException($"'{sequence}' is already mapped to '{navigation.Name}'.");
             if (navigation.Name == navigationName && !sameProperty)
@@ -57,7 +57,7 @@ public static class SeqNavigationExtensions
         builder.Navigation(navigationName)
             .UsePropertyAccessMode(PropertyAccessMode.Property)
             .HasAnnotation(SequenceProperty, sequence)
-            .HasAnnotation(SequenceDeclaringType, declaringType);
+            .HasAnnotation(SequenceDeclaringType, declaringType.FullName);
         return relationship;
     }
 
@@ -89,7 +89,7 @@ public static class SeqNavigationExtensions
             : root.EntityType.Model.FindEntityType(typeof(TEntity));
         var navigation = entity?.GetNavigations().SingleOrDefault(n =>
             n[SequenceProperty] is string mapped && mapped == sequence
-            && n[SequenceDeclaringType] as Type == declaringType);
+            && n[SequenceDeclaringType] as string == declaringType.FullName);
         if (navigation?.PropertyInfo is not { } adapter || !navigation.IsCollection
             || navigation.TargetEntityType.ClrType != typeof(TChild))
             throw new InvalidOperationException(
