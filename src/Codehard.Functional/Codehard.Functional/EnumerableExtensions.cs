@@ -8,11 +8,14 @@ namespace System.Linq;
 public static class EnumerableExtensions
 {
     /// <summary>
-    /// Return the first element, or None if the sequence is empty or the first element is null.
+    /// Return the first element, or None if the sequence is null or empty or its first element is null.
     /// </summary>
-    public static Option<T> FirstOrNone<T>(this IEnumerable<T> source)
+    public static Option<T> FirstOrNone<T>(this IEnumerable<T>? source)
     {
-        ArgumentNullException.ThrowIfNull(source);
+        if (source is null)
+        {
+            return Option<T>.None;
+        }
 
         foreach (var item in source)
         {
@@ -23,10 +26,16 @@ public static class EnumerableExtensions
     }
 
     /// <summary>
-    /// Get the item at the first of the list or None if the list is empty.
+    /// Return the first non-null element matching the predicate.
+    /// A null sequence or a sequence with no match returns None.
     /// </summary>
-    public static Option<T> FirstOrNone<T>(this IEnumerable<T> source, Func<T, bool> predicate)
+    public static Option<T> FirstOrNone<T>(this IEnumerable<T>? source, Func<T, bool> predicate)
     {
+        if (source is null)
+        {
+            return Option<T>.None;
+        }
+
         return
             source
                 .Select(Prelude.Optional)
