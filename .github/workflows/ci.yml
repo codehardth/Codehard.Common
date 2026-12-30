@@ -61,6 +61,9 @@ jobs:
               raise SystemExit(f"Missing test runs or no passing tests in {missing or 'src'}")
           print(f"Verified {len(expected)} test projects")
 
+      - name: Verify SQLite Option tests
+        run: python3 .github/scripts/verify-option-tests.py "$RUNNER_TEMP/test-results"
+
   option-queries:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -104,6 +107,9 @@ jobs:
         run: >-
           dotnet test src/Codehard.Functional/Codehard.Functional.EntityFramework.Tests
           --configuration Release --filter FullyQualifiedName~OptionQueryTests --verbosity normal
+          --logger trx --results-directory "$RUNNER_TEMP/option-results"
+      - name: Verify provider Option tests
+        run: python3 .github/scripts/verify-option-tests.py "$RUNNER_TEMP/option-results"
       - name: Run Seq navigation integration tests
         env:
           SEQ_TEST_PROVIDER: ${{ matrix.provider }}

@@ -5,8 +5,21 @@
 /// </summary>
 public static class Commons
 {
+    /// <summary>
+    /// Combines messages into a domain error. The code does not select an HTTP status.
+    /// </summary>
     public static Error Flatten(this Seq<Error> errors, int errorCode, char sep = '\n')
-        => Error.New(errorCode, string.Concat(sep, errors.Map(e => e.Message)));
+        => Error.New(errorCode, JoinMessages(errors, sep));
+
+    /// <summary>
+    /// Combines messages into an error with an explicit HTTP response status.
+    /// </summary>
+    [System.Runtime.CompilerServices.OverloadResolutionPriority(-1)]
+    public static HttpResultError Flatten(this Seq<Error> errors, HttpStatusCode statusCode, char sep = '\n')
+        => HttpResultError.New(statusCode, JoinMessages(errors, sep));
+
+    private static string JoinMessages(Seq<Error> errors, char sep)
+        => string.Join(sep, errors.Map(e => e.Message));
 
     internal static Eff<A> MapFailToHttpResultError<A>(
         this Eff<A> ma,

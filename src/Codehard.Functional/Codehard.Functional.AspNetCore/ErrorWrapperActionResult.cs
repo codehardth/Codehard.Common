@@ -59,7 +59,7 @@ public class ErrorWrapperActionResult : IActionResult
                         IActionResult ar => ar,
                         _ => AddErrorInfo(new ObjectResult(data)
                         {
-                            StatusCode = this.Error.Code,
+                            StatusCode = (int)this.Error.StatusCode,
                         })
                     })
             .Match(
@@ -96,7 +96,7 @@ public class ErrorWrapperActionResult : IActionResult
 
             return new ObjectResult(expando)
             {
-                StatusCode = this.Error.Code
+                StatusCode = (int)this.Error.StatusCode
             };
         }
     }
