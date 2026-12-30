@@ -179,6 +179,29 @@ public sealed class SeqNavigationTests
     }
 
     [Fact]
+    public async Task ReplacementCanReuseATrackedPriceAcrossSequenceItems()
+    {
+        using var store = new Store();
+        await store.Seed("A", "B");
+        var order = await store.Orders.Include(Order.Navigation).SingleAsync();
+        var first = order.Lines.AsEnumerable().Single(l => l.Sku == "A");
+        var second = order.Lines.AsEnumerable().Single(l => l.Sku == "B");
+        var desired = Seq<Line>.Empty
+            .Add(first with { Price = new(150m, Currency.Thb), WasPrice = first.Price })
+            .Add(second with { WasPrice = first.Price })
+            .Add(new Line("C") { WasPrice = first.Price });
+
+        store.Items(order).ReplaceChildren(desired);
+        await store.SaveChangesAsync();
+        store.ChangeTracker.Clear();
+
+        var saved = await store.Reload();
+        Assert.Equal(3, saved.Lines.Count);
+        Assert.Equal(150m, saved.Lines.AsEnumerable().Single(l => l.Sku == "A").Price.Amount);
+        Assert.All(saved.Lines, l => Assert.Equal(100m, l.WasPrice!.Amount));
+    }
+
+    [Fact]
     public async Task NoOpAndExplicitEmptyReplacementHaveDifferentEffects()
     {
         using var store = new Store();
@@ -213,6 +236,7 @@ public sealed class SeqNavigationTests
         public int Id { get; init; }
         public int OrderId { get; init; }
         public Money Price { get; init; } = new(100m, Currency.Thb);
+        public Money? WasPrice { get; init; }
     }
 
     private sealed record Order

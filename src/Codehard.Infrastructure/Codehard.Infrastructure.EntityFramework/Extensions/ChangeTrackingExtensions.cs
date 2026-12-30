@@ -16,6 +16,7 @@ public static class ChangeTrackingExtensions
     /// Use Add for new graphs and Remove for deletes. For successive edits pass the
     /// returned entry's Entity as the original. Supply complete value snapshots. Null clears
     /// an optional owned reference or complex value. Collections require explicit replacement.
+    /// Primary and alternate keys must remain unchanged.
     /// </remarks>
     public static EntityEntry<TEntity> ApplyScalarChanges<TEntity>(
         this DbContext context, TEntity original, TEntity modified)
@@ -34,9 +35,11 @@ public static class ChangeTrackingExtensions
         if (!key.Equals(original, modified))
             throw new ArgumentException("The primary key cannot change.", nameof(modified));
 
+        ValidateAlternateKeys(before, after);
         if (before.State != EntityState.Detached)
         {
-            ApplyValues(before, after);
+            if (!ReferenceEquals(original, modified))
+                ApplyValues(before, SnapshotForUpdate(after));
             return before;
         }
 
@@ -56,8 +59,7 @@ public static class ChangeTrackingExtensions
             EntityEntry? desired = null;
             if (OwnedReferences(before.Metadata).Any() || before.Metadata.GetComplexProperties().Any())
             {
-                desired = context.Entry(after.CurrentValues.ToObject());
-                CopyOwnedReferences(desired, after);
+                desired = Snapshot(after);
                 CopyComplexProperties(after, before);
                 CopyOwnedReferences(after, before);
             }
@@ -80,6 +82,7 @@ public static class ChangeTrackingExtensions
     /// <remarks>
     /// Use an unfiltered Include or explicit Load on a tracked parent. The selected parent
     /// supplies the relationship FK. Use a mutable collection with reference equality.
+    /// Matched children must keep their alternate keys.
     /// </remarks>
     public static void ReplaceChildren<TParent, TChild>(
         this CollectionEntry<TParent, TChild> collection, IEnumerable<TChild> desired)
@@ -114,8 +117,8 @@ public static class ChangeTrackingExtensions
         // Materialize and validate before any writes. Unset generated keys are independent
         // inserts, even when several record instances have identical values.
         var seen = new HashSet<TChild>(key);
-        var additions = new List<TChild>();
-        var updates = new List<(EntityEntry<TChild> Entry, TChild Values)>();
+        var additions = new List<EntityEntry>();
+        var updates = new List<(EntityEntry Entry, EntityEntry Values)>();
         foreach (var child in desired)
         {
             ArgumentNullException.ThrowIfNull(child);
@@ -131,7 +134,11 @@ public static class ChangeTrackingExtensions
 
                 if (remaining.Remove(child, out var existing))
                 {
-                    updates.Add((existing, child));
+                    if (!ReferenceEquals(existing.Entity, child))
+                    {
+                        ValidateAlternateKeys(existing, entry, fk);
+                        updates.Add((existing, SnapshotForUpdate(entry)));
+                    }
                     continue;
                 }
             }
@@ -139,11 +146,12 @@ public static class ChangeTrackingExtensions
             if (entry.State != EntityState.Detached)
                 throw new InvalidOperationException("New children must be detached snapshots.");
 
-            additions.Add(child);
+            // An insert may also read an owned value from a child about to be updated.
+            additions.Add(Snapshot(entry));
         }
 
         foreach (var (entry, values) in updates)
-            ApplyValues(entry, context.Entry(values), fk);
+            ApplyValues(entry, values, fk);
 
         // Let the relationship configuration determine unlink vs. orphan deletion.
         if (remaining.Count > 0)
@@ -158,15 +166,12 @@ public static class ChangeTrackingExtensions
             parent.DetectChanges();
         }
 
-        foreach (var child in additions)
+        foreach (var entry in additions)
         {
-            var source = context.Entry(child);
-            var entry = context.Entry(source.CurrentValues.ToObject());
             for (var i = 0; i < fk.Properties.Count; i++)
                 entry.Property(fk.Properties[i]).CurrentValue = parentKey[i];
 
             // Explicit Added also handles client-assigned Guid keys. EF fixes up the inverse.
-            CopyOwnedReferences(entry, source);
             TrackSnapshot(entry, EntityState.Added);
         }
     }
@@ -186,6 +191,18 @@ public static class ChangeTrackingExtensions
         foreach (var navigation in OwnedReferences(entry.Metadata))
             if (entry.Reference(navigation).TargetEntry is { } owned)
                 TrackSnapshot(owned, state);
+    }
+
+    // Record copies can share a tracked owned instance across properties and even
+    // across children. Finish reading the entire batch before mutating any instance.
+    private static EntityEntry SnapshotForUpdate(EntityEntry source) =>
+        OwnedReferences(source.Metadata).Any() ? Snapshot(source) : source;
+
+    private static EntityEntry Snapshot(EntityEntry source)
+    {
+        var copy = source.Context.Entry(source.CurrentValues.ToObject());
+        CopyOwnedReferences(copy, source);
+        return copy;
     }
 
     private static void CopyOwnedReferences(EntityEntry target, EntityEntry source)
@@ -240,6 +257,30 @@ public static class ChangeTrackingExtensions
                 ApplyValues(reference.TargetEntry!, desired, navigation.ForeignKey);
             }
         }
+    }
+
+    private static void ValidateAlternateKeys(EntityEntry target, EntityEntry source, IForeignKey? owner = null)
+    {
+        if (ReferenceEquals(target.Entity, source.Entity))
+            return;
+
+        foreach (var property in target.Metadata.GetProperties())
+        {
+            // The selected parent supplies the FK. A snapshot cannot express shadow values.
+            if (!property.IsKey() || property.IsPrimaryKey() || property.IsShadowProperty()
+                || owner?.Properties.Contains(property) == true)
+                continue;
+
+            if (!property.GetKeyValueComparer().Equals(
+                    target.Property(property).CurrentValue, source.Property(property).CurrentValue))
+                throw new InvalidOperationException(
+                    $"Alternate key '{target.Metadata.DisplayName()}.{property.Name}' cannot change.");
+        }
+
+        foreach (var navigation in OwnedReferences(target.Metadata))
+            if (target.Reference(navigation).TargetEntry is { } existing
+                && source.Reference(navigation).TargetEntry is { } desired)
+                ValidateAlternateKeys(existing, desired, navigation.ForeignKey);
     }
 
     private static void ValidateParent(IForeignKey fk, object?[] parentKey, object child)
