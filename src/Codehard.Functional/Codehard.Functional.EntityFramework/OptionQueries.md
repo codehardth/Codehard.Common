@@ -55,8 +55,8 @@ var missing = await query.ToListAsync();
 - Use `x.Score.IfNone(-1)`, `x.Score.Match(n => n + 1, -1)`,
   `x.Score.Exists(n => n > 0)` and `x.Score.ForAll(n => n > 0)`.
   The predicate or selector must be an inline lambda the provider can translate.
-  Both scalar and zero-argument fallbacks work, including
-  `x.Score.IfNone(() => -x.Id)` and `x.Score.Match(n => n + 1, () => -1)`.
+  Use scalar fallbacks in predicates or a translatable expression referencing
+  the row, such as `x.Score.IfNone(() => -x.Id)`.
 - Use `x.Score | backup` to select the first present Option. If both are
   missing the result is None. Some(0) and Some("") are present.
 - Use the existing EF.Functions string helpers for Option<string>.
@@ -64,11 +64,28 @@ var missing = await query.ToListAsync();
 
 ### Fallback evaluation
 
-Use pure, inexpensive fallbacks. EF can extract a row-independent lambda
-such as `() => fallback` before the translator runs. Its value is then supplied
-as a query parameter on each execution, even when no row needs the fallback.
-A lambda referencing the current row stays in the SQL expression. Do not use
-side effects, I/O or exceptions to depend on per-row lazy execution.
+In the final projection, a captured factory passed to `IfNone` or the missing
+branch of `Match` runs on the client once for each missing value that is read.
+It never runs for Some(0), other present values or an empty result. This
+preserves the lazy behavior of `IfNone` in 4.0.0-preview.2. The translator
+keeps the delegate itself instead of computing a single value for all rows.
+
+```csharp
+// nextId is a Func<int>. Each missing score gets its own call.
+var ids = await db.Customers.OrderBy(x => x.Id)
+    .Select(x => x.Score.IfNone(nextId)).ToListAsync();
+
+// Scalar fallbacks and translatable expressions that depend on a row run in SQL.
+var missing = db.Customers.Where(x => x.Score.IfNone(-1) < 0);
+var adjusted = db.Customers.Where(x => x.Score.Match(n => n + 1, () => -x.Id) < 0);
+```
+
+EF may turn a row-independent lambda, even `() => -1`, into an opaque delegate.
+In a predicate, sort key or other server-only position, EF rejects an invocation
+it cannot translate with `InvalidOperationException`. For a fixed value, replace
+`IfNone(() => -1)` with `IfNone(-1)` or `Match(n => n, () => -1)` with
+`Match(n => n, -1)`. If a fallback requires application code, keep it in
+the last `Select` after filtering, ordering and paging.
 
 ### Nullable keys and aggregates
 
@@ -146,9 +163,33 @@ to return None. The translator combines presence checks before emitting
 the final nullable scalar. Conditional branches and repeated uses can still
 repeat SQL expressions. Inspect `ToQueryString()` for hot queries.
 
-Nested wrappers such as Option<Option<int>>, nullable value types inside
-Option, arbitrary compiled selectors and direct Option keys for grouping,
-joins and Min/Max are outside this implementation.
+### Division and remainder after a filter
+
+```csharp
+var ratios = db.Customers.Select(x => x.Score
+    .Filter(n => n != 0)
+    .Map(n => 100 / n)
+    .Filter(ratio => ratio > 1)
+    .IfNone(-1));
+```
+
+Filter out zero **before** dividing or taking a remainder. The translator
+guards the divisor of `/` and `%` in the following selector with a nullable
+`CASE`. A rejected row supplies SQL NULL even if the database evaluates a
+later predicate first. The same rule applies to a computed divisor. For
+`84 / (42 - n)`, filter out `n == 42`. A zero divisor on a row that passes
+the filter still follows the provider's arithmetic behavior.
+
+### Unsupported forms
+
+- Use an array or list in place of `HashSet<Option<T>>.Contains`.
+- Filter before constructing a positional record such as `new Dto(x.Id, x.Score)`,
+  or use an anonymous intermediate projection.
+- Collection navigation projections such as `x.Kids.Select(k => k.Score).Any(s => s.IsSome)`
+  are outside the supported projection rewrite.
+- Nested wrappers such as `Option<Option<int>>`, nullable value types inside Option,
+  arbitrary compiled selectors and direct Option keys for grouping, joins and
+  Min/Max remain unsupported.
 
 ## Compatibility and migration
 

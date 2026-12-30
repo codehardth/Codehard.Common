@@ -90,6 +90,28 @@ public partial class OptionExpressionVisitor : ExpressionVisitor
         return OptionValue(option) is { } column ? Parts.FromColumn(column) : null;
     }
 
+    // SQL may reorder AND terms. Keep the guard on the divisor itself, so a
+    // rejected row supplies NULL even when a later predicate runs first.
+    // Visit the selector before substitution to avoid guarding earlier maps again.
+    private sealed class GuardDivisors(Expression present) : ExpressionVisitor
+    {
+        protected override Expression VisitBinary(BinaryExpression node)
+        {
+            var visited = (BinaryExpression)base.VisitBinary(node);
+            if (visited.NodeType is not (ExpressionType.Divide or ExpressionType.Modulo) ||
+                !visited.Right.Type.IsValueType)
+                return visited;
+
+            var divisor = visited.Right;
+            var nullable = Nullable.GetUnderlyingType(divisor.Type) != null
+                ? divisor.Type
+                : typeof(Nullable<>).MakeGenericType(divisor.Type);
+            var guarded = Expression.Condition(present, Lift(divisor, nullable), Expression.Constant(null, nullable));
+            return visited.Update(visited.Left, visited.Conversion,
+                divisor.Type == nullable ? guarded : UnwrapValue(guarded));
+        }
+    }
+
     private Parts? Chain(MethodCallExpression call)
     {
         if (call.Object == null || call.Method.DeclaringType != call.Object.Type ||
@@ -100,14 +122,17 @@ public partial class OptionExpressionVisitor : ExpressionVisitor
 
         // Reject unsupported intermediate shapes even if a later selector drops them.
         _ = ColumnType(call.Type);
-        var body = ReplacingExpressionVisitor.Replace(lambda.Parameters[0], source.Value, lambda.Body);
+        var guarded = new GuardDivisors(source.Present).Visit(lambda.Body);
+        var body = ReplacingExpressionVisitor.Replace(lambda.Parameters[0], source.Value, guarded);
         if (call.Method.Name == nameof(Option<int>.SelectMany) && call.Arguments.Count == 2 &&
             IsOption(body.Type) && call.Arguments[1] is LambdaExpression { Parameters.Count: 2 } selector)
         {
             var inner = BoundParts(body);
+            var present = Expression.AndAlso(source.Present, inner.Present);
+            var projection = new GuardDivisors(present).Visit(selector.Body);
             var projected = new ReplacingExpressionVisitor(selector.Parameters,
-                new[] { source.Value, inner.Value }).Visit(selector.Body);
-            return new Parts(Expression.AndAlso(source.Present, inner.Present), projected);
+                new[] { source.Value, inner.Value }).Visit(projection);
+            return new Parts(present, projected);
         }
 
         if (call.Arguments.Count != 1) return null;

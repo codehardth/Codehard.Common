@@ -13,25 +13,15 @@ public partial class OptionExpressionVisitor
         if (argument.Type == resultType) return Visit(argument);
         if (argument is LambdaExpression { Parameters.Count: 0 } lambda) return Visit(lambda.Body);
 
-        // EF extracts row-independent lambdas before preprocessing. Read the delegate from
-        // this execution's parameters rather than freezing its result in the compiled query.
-        if (compilation == null)
-            throw new NotSupportedException("Use AddOptionalTranslator() for parameterized Option fallbacks.");
+        // EF can turn a row-independent lambda into an opaque delegate. Parameterize
+        // the factory itself so the client shaper only invokes it for a missing row.
+        // An invocation that would have to run in SQL must fail translation.
+        if (argument is ConstantExpression && compilation != null)
+            argument = compilation.RegisterRuntimeParameter("__codehard_factory_" + fallbackIndex++,
+                Expression.Lambda(argument, QueryCompilationContext.QueryContextParameter));
 
-        var context = QueryCompilationContext.QueryContextParameter;
-        var factory = argument switch
-        {
-            QueryParameterExpression parameter => (Expression)Expression.Call(typeof(OptionExpressionVisitor),
-                nameof(ReadFactory), new[] { resultType }, context, Expression.Constant(parameter.Name)),
-            ConstantExpression constant => constant,
-            _ => throw new NotSupportedException("Use a scalar fallback or an inline Option fallback lambda.")
-        };
-        var read = Expression.Lambda(Expression.Invoke(factory), context);
-        return compilation.RegisterRuntimeParameter("__codehard_fallback_" + fallbackIndex++, read);
+        return Expression.Invoke(argument);
     }
-
-    private static Func<T> ReadFactory<T>(QueryContext context, string name)
-        => (Func<T>)context.Parameters[name]!;
 
     private Expression? CollectionContains(MethodCallExpression call)
     {

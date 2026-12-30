@@ -292,21 +292,138 @@ public class OptionQueryTests : IDisposable
     }
 
     [Fact]
-    public void InlineFallbacksTranslateAndReadCurrentValues()
+    public void ScalarAndRowDependentFallbacksStayInSql()
     {
         var fallback = -1;
-        var values = Rows.OrderBy(x => x.Id).Select(x => x.Score.IfNone(() => fallback));
+        var values = Rows.OrderBy(x => x.Id).Select(x => x.Score.IfNone(fallback));
         Assert.Contains("COALESCE", values.ToQueryString());
         Assert.Equal(new[] { -1, 0, 42 }, values.ToArray());
         fallback = -2;
         Assert.Equal(new[] { -2, 0, 42 }, values.ToArray());
-        Assert.Equal(1, Rows.Single(x => x.Score.IfNone(() => -1) < 0).Id);
+        Assert.Equal(1, Rows.Single(x => x.Score.IfNone(-1) < 0).Id);
         Assert.Equal(1, Rows.Single(x => x.Score.IfNone(() => -x.Id) < 0).Id);
-        var query = Rows.Where(x => x.Name.Match(s => s.Length, () => -1) < 0);
+        var query = Rows.Where(x => x.Name.Match(s => s.Length, () => -x.Id) < 0);
         Assert.Contains("CASE", query.ToQueryString());
         Assert.Equal(1, query.Single().Id);
-        Assert.Equal(1, Rows.Single(x => x.Score.Match(n => n + 1, () => fallback) == -2).Id);
-        Assert.Equal(1, Rows.Single(x => x.Score.Match(n => n, () => -x.Id) == -1).Id);
+        Assert.Equal(1, Rows.Single(x => x.Score.Match(n => n + 1, fallback) == -2).Id);
+    }
+
+    private sealed class Factory
+    {
+        public int Calls { get; private set; }
+        public int Next() => 100 + ++Calls;
+        public int Fail()
+        {
+            Calls++;
+            throw new InvalidOperationException("Missing score");
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FinalProjectionInvokesFactoryOncePerMissingRow(bool match)
+    {
+        db.AddRange(new Sample(4, null, null, null, null), new Sample(5, null, null, null, null),
+            new Sample(6, null, null, null, null));
+        await db.SaveChangesAsync();
+        var factory = new Factory();
+        var ordered = Rows.OrderBy(x => x.Id);
+        var values = match
+            ? ordered.Select(x => x.Score.Match(n => n, () => factory.Next()))
+            : ordered.Select(x => x.Score.IfNone(() => factory.Next()));
+
+        _ = values.ToQueryString();
+        Assert.Equal(0, factory.Calls);
+        Assert.Equal(new[] { 101, 0, 42, 102, 103, 104 }, await values.ToArrayAsync());
+        Assert.Equal(4, factory.Calls);
+        Assert.Equal(new[] { 105, 0, 42, 106, 107, 108 }, values.ToArray());
+        Assert.Equal(8, factory.Calls);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FactoryRunsOnlyWhenAMissingValueIsMaterialized(bool match)
+    {
+        var factory = new Factory();
+        IQueryable<int> Project(IQueryable<Sample> source) => match
+            ? source.Select(x => x.Score.Match(n => n, () => factory.Fail()))
+            : source.Select(x => x.Score.IfNone(() => factory.Fail()));
+
+        Assert.Empty(Project(Rows.Where(x => x.Id < 0)).ToArray());
+        Assert.Equal(new[] { 0, 42 }, Project(Rows.Where(x => x.Score.IsSome).OrderBy(x => x.Id)).ToArray());
+        Assert.Equal(0, factory.Calls);
+        var error = Assert.Throws<InvalidOperationException>(() => Project(Rows.Where(x => x.Score.IsNone)).Single());
+        Assert.Equal("Missing score", error.Message);
+        Assert.Equal(1, factory.Calls);
+    }
+
+    [Fact]
+    public void OpaqueFactoriesAreNeverInvokedToTranslatePredicates()
+    {
+        var factory = new Factory();
+        Assert.Throws<InvalidOperationException>(() =>
+            Rows.Where(x => x.Score.IfNone(() => factory.Next()) > 0).ToQueryString());
+        Assert.Throws<InvalidOperationException>(() =>
+            Rows.Where(x => x.Score.Match(n => n, () => factory.Next()) > 0).ToQueryString());
+        Assert.Throws<InvalidOperationException>(() =>
+            Rows.Where(x => x.Score.IfNone(() => -1) < 0).ToQueryString());
+        Assert.Equal(0, factory.Calls);
+        Assert.Equal(new[] { -1, 0, 42 }, Rows.OrderBy(x => x.Id).Select(x => x.Score.IfNone(() => -1)).ToArray());
+    }
+
+    [Fact]
+    public void DivisionAfterFilterGuardsEverySqlDivisor()
+    {
+        var query = Rows.OrderBy(x => x.Id).Select(x =>
+            x.Score.Filter(n => n != 0).Map(n => 100 / n).Filter(n => n > 1).IfNone(-1));
+
+        // SQLite returns NULL on division by zero. Results alone cannot detect unsafe SQL.
+        var sql = query.ToQueryString();
+        Assert.Contains(" / CASE", sql);
+        Assert.DoesNotMatch(@" / (?!CASE\s+WHEN [^\r\n]*<> 0 THEN)", sql);
+        Assert.Equal(new[] { -1, -1, 2 }, query.ToArray());
+    }
+
+    [Fact]
+    public void ModuloInASecondFilterUsesThePreviousGuard()
+    {
+        var query = Rows.Where(x => x.Score.Filter(n => n != 0).Filter(n => 100 % n == 16).IsSome);
+        Assert.Matches(@" % CASE\s+WHEN [^\r\n]*<> 0 THEN", query.ToQueryString());
+        Assert.Equal(3, query.Single().Id);
+    }
+
+    [Fact]
+    public void ComputedDivisorsUseTheGuardFromTheQueryExpression()
+    {
+        var query = Rows.OrderBy(x => x.Id).Select(x =>
+            (from n in x.Score
+             where n != 42
+             let quotient = 84 / (42 - n)
+             where quotient > 0
+             select quotient).IfNone(-1));
+
+        var sql = query.ToQueryString();
+        Assert.Contains(" / CASE", sql);
+        Assert.DoesNotMatch(@" / (?!CASE\s+WHEN [^\r\n]*<> 42 THEN 42 - )", sql);
+        Assert.Equal(new[] { -1, 2, -1 }, query.ToArray());
+    }
+
+    [Fact]
+    public void SelectManyAndDecimalDivisionKeepFilteredDivisors()
+    {
+        var ratios = Rows.OrderBy(x => x.Id).Select(x =>
+            (from n in x.Score.Filter(n => n != 0)
+             from price in x.Price
+             select 100 / n).IfNone(-1));
+        Assert.Matches(@" / CASE\s+WHEN [^\r\n]*<> 0 THEN", ratios.ToQueryString());
+        Assert.Equal(new[] { -1, -1, 2 }, ratios.ToArray());
+
+        var prices = Rows.OrderBy(x => x.Id).Select(x =>
+            x.Price.Filter(p => p != 0m).Map(p => 3m / p).Filter(p => p > 0m).IfNone(-1m));
+        Assert.Matches(@"ef_divide\([^,]+, CASE\s+WHEN [^\r\n]*<> ", prices.ToQueryString());
+        Assert.Equal(new[] { -1m, -1m, 2m }, prices.ToArray());
     }
 
     [Fact]
@@ -455,7 +572,7 @@ public class OptionQueryTests : IDisposable
     }
 
     [Fact]
-    public void DifferentFallbacksInOneQueryDoNotShareParameters()
+    public void DifferentFallbacksInOneQueryReadTheirOwnCurrentValues()
     {
         var first = 10;
         var second = 20;
