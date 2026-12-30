@@ -61,6 +61,9 @@ internal sealed class OptionQueryExtension : IDbContextOptionsExtension
             : base(dependencies, context) => this.inner = inner;
 
         public override Expression Process(Expression query)
-            => inner.Process(new OptionExpressionVisitor(QueryCompilationContext).Visit(query));
+        {
+            var composed = new OptionProjectionVisitor(QueryCompilationContext.Model).Visit(query);
+            return inner.Process(new OptionExpressionVisitor(QueryCompilationContext).Visit(composed));
+        }
     }
 }
