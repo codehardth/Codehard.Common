@@ -1,77 +1,69 @@
 name: Continuous Integration
 
 on:
+  workflow_call:
+  pull_request:
   push:
+    # The release workflow calls this same suite on main before packing.
+    branches-ignore: [main]
+
+permissions:
+  contents: read
 
 jobs:
-  build-and-test-functional:
+  build-and-test-core:
     runs-on: ubuntu-latest
-    env:
-      working-directory: ./src/Codehard.Functional
-
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: marten_testing
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d marten_testing"
+          --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
-    - uses: actions/checkout@v7
-    - name: Setup .NET 10
-      uses: actions/setup-dotnet@v6
-      with:
-        dotnet-version: 10.0.x
-    - name: Install dependencies
-      working-directory: ${{env.working-directory}}
-      run: dotnet restore
-    - name: Build
-      working-directory: ${{env.working-directory}}
-      run: dotnet build Codehard.Functional.sln --configuration Release --no-restore /p:ContinuousIntegrationBuild=true
-    - name: Unit Test
-      working-directory: ${{env.working-directory}}
-      run: dotnet test Codehard.Functional.sln --configuration Release --no-build --verbosity normal
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Build solution
+        run: dotnet build src/Codehard.Core.sln -c Release -p:ContinuousIntegrationBuild=true
+      - name: Test Core solution
+        run: |
+          dotnet test src/Codehard.Core.sln -c Release --no-build \
+            --logger trx --results-directory "$RUNNER_TEMP/test-results"
+      - name: Verify every test project ran
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
 
-  build-and-test-common:
-    runs-on: ubuntu-latest
-    env:
-      working-directory: ./src/Codehard.Common
+          expected = {p.stem for p in Path("src").rglob("*.Tests.csproj")}
+          executed = set()
+          for report in (Path(os.environ["RUNNER_TEMP"]) / "test-results").glob("*.trx"):
+              root = ET.parse(report)
+              passed = {r.get("testId") for r in root.findall(".//{*}UnitTestResult")
+                        if r.get("outcome") == "Passed"}
+              for test in root.findall(".//{*}UnitTest"):
+                  if test.get("id") in passed:
+                      executed.add(Path(test.get("storage")).stem.lower())
 
-    steps:
-    - uses: actions/checkout@v7
-    - name: Setup .NET 10
-      uses: actions/setup-dotnet@v6
-      with:
-        dotnet-version: 10.0.x
-    - name: Install dependencies
-      working-directory: ${{env.working-directory}}
-      run: dotnet restore
-    - name: Build
-      working-directory: ${{env.working-directory}}
-      run: dotnet build Codehard.Common.sln --configuration Release --no-restore /p:ContinuousIntegrationBuild=true
-    - name: Unit Test
-      working-directory: ${{env.working-directory}}
-      run: dotnet test Codehard.Common.sln --configuration Release --no-build --verbosity normal
-
-  build-and-test-infra:
-    runs-on: ubuntu-latest
-    env:
-      working-directory: ./src/Codehard.Infrastructure
-
-    steps:
-    - uses: actions/checkout@v7
-    - name: Setup .NET 10
-      uses: actions/setup-dotnet@v6
-      with:
-        dotnet-version: 10.0.x
-    - name: Install dependencies
-      working-directory: ${{env.working-directory}}
-      run: dotnet restore
-    - name: Build
-      working-directory: ${{env.working-directory}}
-      run: dotnet build Codehard.Infrastructure.sln --configuration Release --no-restore /p:ContinuousIntegrationBuild=true
-    - name: Unit Test
-      working-directory: ${{env.working-directory}}
-      run: dotnet test Codehard.Infrastructure.sln --configuration Release --no-build --verbosity normal
+          missing = sorted(name for name in expected if name.lower() not in executed)
+          if not expected or missing:
+              raise SystemExit(f"Missing test runs or no passing tests in {missing or 'src'}")
+          print(f"Verified {len(expected)} test projects")
 
   option-queries:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions:
-      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -99,10 +91,10 @@ jobs:
           --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P Option_tests!${{ github.run_id }} -C -Q 'SELECT 1'"
           --health-interval 5s --health-timeout 5s --health-retries 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
       - name: Run Option query integration tests
