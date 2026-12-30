@@ -196,6 +196,12 @@ Console.WriteLine(orderId); // 1 in a fresh database
 
 Use a context scoped to the unit of work. `Save()` persists **all pending changes** on that context. The caller owns any transaction, and recovering from an error does not undo earlier saves. See the [workflow tests](Codehard.Functional.EntityFramework.Tests/DbMonadTests.cs) and [cancellation tests](Codehard.Functional.EntityFramework.Tests/DbMonadRegressionTests.cs).
 
+### Migrate from generated DbContext wrappers
+
+If you explicitly enabled `EffDbContextGenerator`, remove the analyzer registration and keep a normal reference to `Codehard.Functional.EntityFramework`. The generator has been removed. Projects using only the standard NuGet reference already use the runtime API.
+
+Use `Db<TContext, A>` as shown above to supply the context at execution time. If you already have a context, import `Microsoft.EntityFrameworkCore` and call `db.SaveChangesAsyncEff()` or `db.FindAsyncEff<Order>(id)` directly. For inserts, `db.AddEff(order)` wraps synchronous `Add`. If your value generator needs asynchronous I/O, use `Db<ShopContext>.LiftValueTask((ctx, ct) => ctx.AddAsync(order, ct))` to keep `AddAsync` semantics. See the [SQLite effect test](Codehard.Functional.EntityFramework.Tests/FunctionalDbContextTests.cs).
+
 ## Map Option and Seq in EF Core
 
 For optional columns, map the public property with `HasOptionProperty` and a nullable backing field and call `AddOptionalTranslator()` after selecting the provider. Presence tests, comparisons, `Map`, `Bind`, `IfNone`, `Match`, sorting and membership then run in SQL.
