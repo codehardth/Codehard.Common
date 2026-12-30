@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using System.Reflection;
 using Codehard.Functional.EntityFramework;
 using LanguageExt;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 // ReSharper disable once CheckNamespace
@@ -9,7 +10,27 @@ namespace Microsoft.EntityFrameworkCore;
 
 public static class OptionPropertyBuilderExtensions
 {
-    internal const string OptionFieldPrefix = "Codehard:OptionField:";
+    private const string OptionFieldPrefix = "Codehard:OptionField:";
+
+    internal static IProperty? FindOptionField(this IModel model, MemberExpression member)
+    {
+        if (member.Expression == null) return null;
+
+        // EF inherits mapped fields, but our annotation lives on the entity that
+        // configured the Option. Stop before a same-named member hidden with new.
+        var declaringType = member.Member is PropertyInfo { GetMethod: { } getter }
+            ? getter.GetBaseDefinition().DeclaringType
+            : member.Member.DeclaringType;
+        var key = OptionFieldPrefix + member.Member.Name;
+        for (var entity = model.FindEntityType(member.Expression.Type);
+             entity != null && declaringType?.IsAssignableFrom(entity.ClrType) == true;
+             entity = entity.BaseType)
+        {
+            if (entity[key] is string name) return entity.FindProperty(name);
+        }
+
+        return null;
+    }
 
     /// <summary>
     /// Configure a property of <see cref="Option{TEntity}"/> using a backing field.

@@ -7,7 +7,7 @@ public static class GuardExtensions
 {
     public static Guard<Error, Unit> GuardWithHttpStatus(bool flag, HttpStatusCode httpStatusCode, string message = "")
     {
-        return guard<Error>(flag, Error.New((int)httpStatusCode, message));
+        return guard<Error>(flag, HttpResultError.New(httpStatusCode, message));
     }
 
     public static Guard<Error, Unit> GuardWithOK(bool flag, string message = "")

@@ -14,7 +14,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  test:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
   pack:
+    needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: read
