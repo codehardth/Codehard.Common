@@ -10,6 +10,7 @@
         <RepositoryUrl>https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Functional</RepositoryUrl>
         <PackageReleaseNotes>4.0.0-preview.4: Register AddSeqTranslator() to translate predicates and counts over HasManySeq navigations.
 - Without AddSeqTranslator(), Select(o =&gt; o.Lines.Count) can silently return zero for every row when the collection is unloaded. Mapping and IncludeSeq alone do not enable translation. See SeqNavigation.md.
+- Breaking change for projects that explicitly enabled EffDbContextGenerator as an analyzer. Remove the analyzer reference and replace generated wrappers with DbContext effect extensions or Db&lt;TContext, A&gt; workflows.
 
 4.0.0-preview.3: Adds Option query translation and LanguageExt Seq navigations for EF Core 10.
 - Translate ToNullable, Equals, IfNone, Match, alternatives, membership and composed Option projections to SQL. Options declared on a mapped base entity also work through derived types. See OptionQueries.md for unsupported forms.
@@ -20,8 +21,6 @@
 
     <ItemGroup>
         <PackageReference Include="LanguageExt.Core" Version="5.0.0-beta-78" />
-        <PackageReference Include="Microsoft.CodeAnalysis.Common" Version="4.8.0" />
-        <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.8.0" />
         <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.16" />
         <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.16" />
         <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" />

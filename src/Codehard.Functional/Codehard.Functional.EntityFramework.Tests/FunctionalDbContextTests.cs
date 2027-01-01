@@ -17,44 +17,33 @@ public class FunctionalDbContextTests
     }
 
     [Fact]
-    public async Task ShouldGenerateDbContext()
+    public async Task EffectsSaveAndFindAnEntityInAFreshContext()
     {
-        // Arrange
+        await using var connection = CreateInMemoryDatabase();
         var assembly = Assembly.GetExecutingAssembly();
         var options = new DbContextOptionsBuilder<TestDbContext>()
-            .UseSqlite(CreateInMemoryDatabase())
+            .UseSqlite(connection)
             .Options;
 
-        await using var context = new TestDbContext(
+        TestDbContext OpenContext() => new(
             options,
             builder => builder.ApplyConfigurationsFromAssemblyFor<TestDbContext>(assembly));
-        await context.Database.EnsureCreatedAsync();
 
-        var entityId = Guid.NewGuid();
-
-        // Act
-        var entity = new EntityA
+        var entity = new EntityA { Id = Guid.NewGuid() };
+        await using (var writer = OpenContext())
         {
-            Id = entityId
-        };
+            await writer.Database.EnsureCreatedAsync();
+            var save = writer.AddEff(entity).Bind(_ => writer.SaveChangesAsyncEff());
 
-        var effDbContext = new EffTestDbContext(context);
+            Assert.False(writer.ChangeTracker.HasChanges());
+            Assert.Equal(1, (await save.RunAsync()).ThrowIfFail());
+        }
 
-        _ = await effDbContext
-            .AddAsync(entity)
-            .Bind(_ => effDbContext.SaveChangesAsync())
-            .RunAsync();
+        await using var reader = OpenContext();
+        var found = (await reader.FindAsyncEff<EntityA>(entity.Id).RunAsync()).ThrowIfFail();
+        var missing = (await reader.FindAsyncEff<EntityA>(Guid.NewGuid()).RunAsync()).ThrowIfFail();
 
-        // Assert
-        var result =
-            await effDbContext
-                .FindAsync<EntityA>([entityId])
-                .RunAsync();
-
-        var entityOpt = result.ThrowIfFail();
-
-        var entity2 = entityOpt.IfNone(() => throw new Exception("Entity not found"));
-
-        Assert.Equal(entity.Id, entity2.Id);
+        Assert.Equal(entity.Id, found.IfNone(() => throw new Exception("Entity not found")).Id);
+        Assert.True(missing.IsNone);
     }
 }
