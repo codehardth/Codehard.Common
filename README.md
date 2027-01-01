@@ -10,6 +10,8 @@ Reusable .NET libraries for C# applications. Choose a package by the task you ne
 
 For EF Core, use [Option queries](src/Codehard.Functional/Codehard.Functional.EntityFramework/OptionQueries.md) to filter on optional values, [Seq navigations](src/Codehard.Functional/Codehard.Functional.EntityFramework/SeqNavigation.md) to map immutable child collections and [change tracking](src/Codehard.Infrastructure/Codehard.Infrastructure.EntityFramework/CHANGE_TRACKING.md) to persist record edits. You can use them in the same application.
 
+The [restaurant ordering example](example/Codehard.Restaurant/README.md) shows how to validate an order with `Apply` and `Traverse`, save draft edits with EF Core and inspect an `Eff` result.
+
 ## Try it in a console app
 
 The 4.x preview targets .NET 10. The functional packages use LanguageExt.Core 5.0.0-beta-78 and the EF integrations target EF Core 10. Keep Codehard packages on the same release when combining them. Upgrading an MVC app from an earlier release? Read [changes in preview.3](src/Codehard.Functional/README.md#upgrade-an-mvc-app-to-preview3) first.
