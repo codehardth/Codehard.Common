@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="Ordering/Ordering.csproj" />
+  <Project Path="Ordering.Tests/Ordering.Tests.csproj" />
+  <Project Path="Ordering.Persistence.Tests/Ordering.Persistence.Tests.csproj" />
+  <Project Path="Ordering.Diagnostics.Tests/Ordering.Diagnostics.Tests.csproj" />
+</Solution>
