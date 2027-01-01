@@ -8,7 +8,7 @@
         <Description>A functional extensions for Entity Framework.</Description>
         <PackageProjectUrl>https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Functional</PackageProjectUrl>
         <RepositoryUrl>https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Functional</RepositoryUrl>
-        <PackageReleaseNotes>4.0.0-preview.4: Register AddSeqTranslator() to translate predicates and counts over HasManySeq navigations.
+        <PackageReleaseNotes>4.0.0-preview.4: Register AddSeqTranslator() to translate predicates, counts, Sum, Average, Min, Max and entity Contains over HasManySeq navigations.
 - Wrap a Db workflow in InTransaction() to commit multiple explicit saves together on a relational provider. Use one outer transaction per workflow.
 - Compose a deferred Db workflow with Eff using workflow.ToEff(db) or with any MonadIO target using Db&lt;TContext&gt;.LiftDb&lt;M, A&gt;(workflow, db).
 - Without AddSeqTranslator(), Select(o =&gt; o.Lines.Count) can silently return zero for every row when the collection is unloaded. Mapping and IncludeSeq alone do not enable translation. See SeqNavigation.md.
