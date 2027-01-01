@@ -5,7 +5,7 @@ namespace Microsoft.EntityFrameworkCore;
 
 public static class CodehardDbContextOptionsBuilderExtensions
 {
-    /// <summary>Translate predicates and counts over HasManySeq navigations using the EF provider.</summary>
+    /// <summary>Translate predicates, aggregates and entity membership over HasManySeq navigations using the EF provider.</summary>
     public static DbContextOptionsBuilder AddSeqTranslator(this DbContextOptionsBuilder optionsBuilder)
     {
         ArgumentNullException.ThrowIfNull(optionsBuilder);

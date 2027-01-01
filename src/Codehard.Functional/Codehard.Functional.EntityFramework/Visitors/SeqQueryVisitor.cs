@@ -46,13 +46,27 @@ internal sealed class SeqQueryVisitor(IModel model) : ExpressionVisitor
         }
 
         if (node.Method.DeclaringType == typeof(Enumerable)
-            && node.Method.Name is nameof(Enumerable.Any) or nameof(Enumerable.All) or nameof(Enumerable.Count))
+            && (node.Method.Name is nameof(Enumerable.Any) or nameof(Enumerable.All) or nameof(Enumerable.Count)
+                || node.Arguments.Count == 2 && node.Method.Name is nameof(Enumerable.Sum)
+                    or nameof(Enumerable.Average) or nameof(Enumerable.Min) or nameof(Enumerable.Max)
+                    or nameof(Enumerable.Contains)))
         {
             var items = node.Arguments[0];
             if (items is UnaryExpression { NodeType: ExpressionType.Convert } cast)
                 items = cast.Operand;
             if (IsSeq(items.Type) && Source(items) is { } source)
-                return Call(node.Method.Name, items.Type, source, node.Arguments.ElementAtOrDefault(1));
+            {
+                // Keep the compiler-selected overload, including numeric width and nullability.
+                // Contains takes an entity value, not a selector. EF handles key comparison.
+                if (node.Arguments.Count == 1)
+                    return Expression.Call(node.Method, source);
+
+                var argument = node.Arguments[1];
+                if (node.Method.Name != nameof(Enumerable.Contains) && argument is not LambdaExpression)
+                    throw new NotSupportedException("Use an inline lambda for a Seq navigation predicate or selector.");
+
+                return Expression.Call(node.Method, source, Visit(argument));
+            }
         }
 
         return base.VisitMethodCall(node);
