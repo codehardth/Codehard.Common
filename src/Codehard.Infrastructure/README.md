@@ -1,22 +1,22 @@
 # Codehard.Infrastructure
 
-[Repository overview](../../README.md) · [Common](../Codehard.Common/README.md) · [Functional](../Codehard.Functional/README.md)
+[Repository overview](https://github.com/codehardth/Codehard.Common/blob/main/README.md) · [Common](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Common/README.md) · [Functional](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Functional/README.md)
 
 Use these .NET 10 packages to persist domain models with EF Core 10. Choose a database provider separately. The examples below use SQLite.
 
 | NuGet package | Use it for |
 | --- | --- |
-| [Codehard.Infrastructure.EntityFramework](https://www.nuget.org/packages/Codehard.Infrastructure.EntityFramework/) · [source](Codehard.Infrastructure.EntityFramework/) | Domain type mappings, repositories, domain event interceptors, record updates and design-time context factories. |
-| [Codehard.Infrastructure.EntityFramework.Parser](https://www.nuget.org/packages/Codehard.Infrastructure.EntityFramework.Parser/) · [source](Codehard.Infrastructure.EntityFramework.Parser/) | A design-time factory that reads the connection string from `--connection` or `-c`. It brings in the EF package above. |
+| [Codehard.Infrastructure.EntityFramework](https://www.nuget.org/packages/Codehard.Infrastructure.EntityFramework/) · [source](https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Infrastructure/Codehard.Infrastructure.EntityFramework) | Domain type mappings, repositories, domain event interceptors, record updates and design-time context factories. |
+| [Codehard.Infrastructure.EntityFramework.Parser](https://www.nuget.org/packages/Codehard.Infrastructure.EntityFramework.Parser/) · [source](https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Infrastructure/Codehard.Infrastructure.EntityFramework.Parser) | A design-time factory that reads the connection string from `--connection` or `-c`. It brings in the EF package above. |
 
-For deferred `Db<TContext, A>` operations, see [Compose EF Core operations](../Codehard.Functional/README.md#compose-ef-core-operations). For LanguageExt `Option<T>` columns and `Seq<T>` collections, see [Map Option and Seq in EF Core](../Codehard.Functional/README.md#map-option-and-seq-in-ef-core).
+For deferred `Db<TContext, A>` operations, see [Compose EF Core operations](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Functional/README.md#compose-ef-core-operations). For LanguageExt `Option<T>` columns and `Seq<T>` collections, see [Map Option and Seq in EF Core](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Functional/README.md#map-option-and-seq-in-ef-core).
 
 ## Save a record edit
 
 In a .NET 10 console project, install the EF integration and provider.
 
 ```sh
-dotnet add package Codehard.Infrastructure.EntityFramework --version 4.0.0-preview.3
+dotnet add package Codehard.Infrastructure.EntityFramework --version 4.0.0-preview.4
 dotnet add package Microsoft.EntityFrameworkCore.Sqlite --version 10.0.16
 ```
 
@@ -65,11 +65,11 @@ public sealed class ShopContext(DbContextOptions<ShopContext> options) : DbConte
 | Replace a one-to-many collection | `db.Entry(order).Collection(x => x.Lines).ReplaceChildren(lines)` | Load the full collection on a tracked parent and pass the entire desired membership. |
 | Delete an order | `db.Remove(order)` | Call `SaveChangesAsync` to persist the change. |
 
-**An empty replacement unlinks every child.** A filtered `Include` can appear loaded while omitting rows. Use an unfiltered collection and check the relationship's orphan behavior. The [change tracking guide](Codehard.Infrastructure.EntityFramework/CHANGE_TRACKING.md) explains key matching, concurrency and replacing children in the same save.
+**An empty replacement unlinks every child.** A filtered `Include` can appear loaded while omitting rows. Use an unfiltered collection and check the relationship's orphan behavior. The [change tracking guide](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Infrastructure/Codehard.Infrastructure.EntityFramework/CHANGE_TRACKING.md) explains key matching, concurrency and replacing children in the same save.
 
 ## Map a money value
 
-For a model with a [Money](../Codehard.Common/Codehard.Common.DomainModel/Types/Money.cs) property, import `Codehard.Infrastructure.EntityFramework.Extensions` and call `modelBuilder.Entity<Product>().MapMoneyPropertiesToOwnedEntity()` in `OnModelCreating`. The helper maps `Amount` and stores `Currency` as a string using `OwnsOne`. See the [mapping tests](Codehard.Infrastructure.EntityFramework.Tests/MoneyTypeTests.cs).
+For a model with a [Money](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Common/Codehard.Common.DomainModel/Types/Money.cs) property, import `Codehard.Infrastructure.EntityFramework.Extensions` and call `modelBuilder.Entity<Product>().MapMoneyPropertiesToOwnedEntity()` in `OnModelCreating`. The helper maps `Amount` and stores `Currency` as a string using `OwnsOne`. See the [mapping tests](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Infrastructure/Codehard.Infrastructure.EntityFramework.Tests/MoneyTypeTests.cs).
 
 `ApplyScalarChanges` and `ReplaceChildren` save `Money` with the rest of the record, so one edit can change a price and keep the previous one.
 
@@ -99,7 +99,7 @@ public sealed class ShopFactory : DesignTimeDbContextBaseWithParser<ShopContext>
 }
 ```
 
-From the project directory, pass the factory arguments after `--`. The [base factory](Codehard.Infrastructure.EntityFramework/DesignTimeDbContextBase.cs) creates the context through its public `DbContextOptions<ShopContext>` constructor.
+From the project directory, pass the factory arguments after `--`. The [base factory](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Infrastructure/Codehard.Infrastructure.EntityFramework/DesignTimeDbContextBase.cs) creates the context through its public `DbContextOptions<ShopContext>` constructor.
 
 ```sh
 dotnet ef dbcontext info --context ShopContext -- --connection "Data Source=shop.db"
@@ -107,7 +107,7 @@ dotnet ef dbcontext info --context ShopContext -- --connection "Data Source=shop
 
 ## Run the tests
 
-From the repository root, target the test project directly. The [area solution](Codehard.Infrastructure.sln) omits it, while CI runs it through the core solution.
+From the repository root, target the test project directly. The [area solution](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Infrastructure/Codehard.Infrastructure.sln) omits it, while CI runs it through the core solution.
 
 ```sh
 dotnet test src/Codehard.Infrastructure/Codehard.Infrastructure.EntityFramework.Tests

@@ -1,0 +1,14 @@
+Codehard.Common
+Codehard.Common.AspNetCore
+Codehard.Common.DomainModel
+Codehard.DomainModel.Generator
+Codehard.Functional
+Codehard.Functional.AspNetCore
+Codehard.Functional.Logger
+Codehard.Functional.MassTransit
+Codehard.Functional.FSharp
+Codehard.Functional.EntityFramework
+Codehard.Functional.Marten
+Codehard.Functional.MediatR
+Codehard.Infrastructure.EntityFramework
+Codehard.Infrastructure.EntityFramework.Parser

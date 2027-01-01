@@ -4,12 +4,15 @@
         <TargetFramework>net10.0</TargetFramework>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
-        <Version>4.0.0-preview.3</Version>
+        <Version>4.0.0-preview.4</Version>
         <Description>A functional extensions for Entity Framework.</Description>
         <PackageProjectUrl>https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Functional</PackageProjectUrl>
         <RepositoryUrl>https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Functional</RepositoryUrl>
         <PackageReleaseNotes>4.0.0-preview.4: Register AddSeqTranslator() to translate predicates, counts, Sum, Average, Min, Max and entity Contains over HasManySeq navigations.
 - Without AddSeqTranslator(), Select(o =&gt; o.Lines.Count) can silently return zero for every row when the collection is unloaded. Mapping and IncludeSeq alone do not enable translation. See SeqNavigation.md.
+- Add Db.Add, Db.Find and Db.Query for deferred work in a Db&lt;TContext, A&gt; workflow. Use DbQuery.With to compose EF operators such as AsNoTracking, paging and IncludeSeq.
+- Add ToNullable() for Option&lt;T&gt; of a reference type such as string. Use it in EF queries for GroupBy, Join, Min and Max, or as an ExecuteUpdate target. See OptionQueries.md.
+- ToNullable() is in the Microsoft.EntityFrameworkCore namespace. If your project declares the same extension for Option&lt;T&gt; where T is a class, calls may fail with CS0121. Remove your copy or call one explicitly.
 - Breaking change for projects that explicitly enabled EffDbContextGenerator as an analyzer. Remove the analyzer reference and replace generated wrappers with DbContext effect extensions or Db&lt;TContext, A&gt; workflows.
 
 4.0.0-preview.3: Adds Option query translation and LanguageExt Seq navigations for EF Core 10.

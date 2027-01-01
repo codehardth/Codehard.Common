@@ -17,7 +17,7 @@ The 4.x preview targets .NET 10. The functional packages use LanguageExt.Core 5.
 ```sh
 dotnet new console -n ScoreDemo -f net10.0
 cd ScoreDemo
-dotnet add package Codehard.Functional --version 4.0.0-preview.3
+dotnet add package Codehard.Functional --version 4.0.0-preview.4
 ```
 
 Replace `Program.cs` with this example and run `dotnet run`. A score of zero is valid, so the caller needs to distinguish it from an empty sequence.
@@ -48,11 +48,27 @@ The filter skips the [Marten integration test](src/Codehard.Functional/Codehard.
 
 ## Publishing to NuGet.org
 
-The [publish workflow](.github/workflows/main.yml) uses NuGet Trusted Publishing. A push to `main` runs the full CI suite, then builds and stages the release packages before requesting a short-lived key. A failed test stops the release. Pull requests that change the workflow run the tests and the packaging check without publishing.
+The [publish workflow](.github/workflows/main.yml) uses NuGet Trusted Publishing. A push to `main` runs the full CI suite, then builds and stages the release packages before requesting a short-lived key. A failed test stops the release. Pull requests that touch the source tree, packaging workflow or consumer run the packaging checks without publishing. CI checks both the declared release and a unique CI version. Only the declared release on a push to main can reach the publish job.
+
+The [release manifest](.github/consumer/packages.txt) defines the 14 packages. The verifier checks their IDs, versions, license, area READMEs and assembly layout. A [standalone consumer](.github/consumer/Program.cs) restores exact versions from the staged feed with empty caches, compares the restored archives byte for byte by SHA-256 and exercises SQLite, Db workflows, Option and Seq queries, an update, HTTP 404 and migration compilation. The [API comparison](.github/consumer/compare-api.sh) checks against preview.3 and permits only the documented removal of EffDbContextGenerator. Projects that used the EF package as an analyzer should remove that analyzer registration and use the Db workflows in the [Functional guide](src/Codehard.Functional/README.md).
+
+To repeat the checks on Linux with the .NET 10 SDK, Python 3, Bash, unzip and NuGet.org access, run these commands from the repository root. Use a new output directory on every run.
+
+```sh
+out=$(mktemp -d)
+version=$(dotnet msbuild src/Codehard.Functional/Codehard.Functional/Codehard.Functional.csproj -p:Configuration=Release -getProperty:PackageVersion)
+dotnet build src/Codehard.Core.sln -c Release -p:ContinuousIntegrationBuild=true
+dotnet pack src/Codehard.Core.sln -c Release --no-build -o "$out/packed"
+python3 .github/scripts/verify-release.py "$out/packed" "$version" "$out/release"
+bash .github/consumer/test.sh "$out/release" "$version"
+bash .github/consumer/compare-api.sh "$out/release" "$version"
+```
+
+### Configure a release
 
 1. In [NuGet Trusted Publishing](https://www.nuget.org/account/trustedpublishing), create a GitHub policy for owner `codehardth`, repository `Codehard.Common` and workflow `main.yml`. Leave the environment blank. The account needs permission to publish every release package.
 2. Set the GitHub Actions secret `NUGET_USER` to the profile name that created the policy. An email address or API key will fail here. A repository variable of the same name also works, with the secret taking precedence.
-3. Match every package version to [Codehard.Functional](src/Codehard.Functional/Codehard.Functional/Codehard.Functional.csproj). Add new package IDs to the workflow's release list and the relevant guide.
+3. Match every package version to [Codehard.Functional](src/Codehard.Functional/Codehard.Functional/Codehard.Functional.csproj). Add new package IDs to the release manifest and the relevant guide, then update the verifier's expected package count.
 
 The workflow skips published versions and preserves existing tags. After correcting the policy or username, rerun failed jobs. If the package artifact has expired, rerun all jobs.
 

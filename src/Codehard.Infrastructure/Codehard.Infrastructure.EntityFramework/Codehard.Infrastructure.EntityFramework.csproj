@@ -4,11 +4,11 @@
         <TargetFramework>net10.0</TargetFramework>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
-        <Version>4.0.0-preview.3</Version>
+        <Version>4.0.0-preview.4</Version>
         <Description>A library contains common code related to Entity Framework Core.</Description>
         <PackageProjectUrl>https://github.com/codehardth/Codehard.Common</PackageProjectUrl>
         <RepositoryUrl>https://github.com/codehardth/Codehard.Common</RepositoryUrl>
-        <PackageReleaseNotes>ApplyScalarChanges and ReplaceChildren now persist owned references and complex properties, including Money.
+        <PackageReleaseNotes>4.0.0-preview.3: ApplyScalarChanges and ReplaceChildren now persist owned references and complex properties, including Money.
 - Pass complete snapshots. A null optional owned reference or complex property clears the stored value.
 - Changing an alternate key throws InvalidOperationException before any edit, except on a root that has not been saved yet.
 - OwnsMany collections are not included.</PackageReleaseNotes>
