@@ -1,0 +1,110 @@
+name: REL-2 verify published preview.4
+on:
+  push:
+    branches: [verify/rel-2-preview-4]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RELEASE: 4.0.0-preview.4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: refs/tags/v4.0.0-preview.4
+          persist-credentials: false
+      - name: Verify tag against PR 141
+        run: test "$(git rev-parse HEAD)" = "37e1941d4dbbaae1c25970e4ce1cd4245a265e7e"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: nuget-packages
+          run-id: 53190129979
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/staged
+      - name: Restore from NuGet.org with empty caches
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir app
+          cp "$GITHUB_WORKSPACE"/.github/consumer/{*.cs,Consumer.csproj,packages.txt} app/
+          cd app
+          cat > NuGet.Config <<'XML'
+          <configuration>
+            <packageSources>
+              <clear />
+              <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+            </packageSources>
+          </configuration>
+          XML
+          {
+            echo '<Project><ItemGroup>'
+            while read -r id; do
+              printf '  <PackageReference Include="%s" Version="[%s]" />\n' "$id" "$RELEASE"
+            done < packages.txt
+            echo '</ItemGroup></Project>'
+          } > Packages.props
+          for attempt in {1..10}; do
+            export NUGET_PACKAGES="$RUNNER_TEMP/nuget-$attempt"
+            export NUGET_HTTP_CACHE_PATH="$RUNNER_TEMP/http-$attempt"
+            if dotnet restore Consumer.csproj --configfile NuGet.Config --no-http-cache; then
+              echo "NUGET_PACKAGES=$NUGET_PACKAGES" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            if [[ "$attempt" -lt 10 ]]; then sleep 30; fi
+          done
+          exit 1
+      - name: Verify all 14 package sources and contents against the publish artifact
+        shell: python
+        run: |
+          import json, os, shutil, subprocess
+          from pathlib import Path
+          from zipfile import ZipFile
+          import xml.etree.ElementTree as ET
+          temp = Path(os.environ["RUNNER_TEMP"])
+          version = os.environ["RELEASE"]
+          release = temp / "published"
+          release.mkdir()
+          ids = Path(".github/consumer/packages.txt").read_text().split()
+          assets = json.loads((temp / "app/obj/project.assets.json").read_text())["libraries"]
+          expected = {f"{name}/{version}" for name in ids}
+          assert len(expected) == 14
+          assert {k for k in assets if k.lower().startswith("codehard.")} == expected
+          assert not any(p["type"] == "project" for p in assets.values())
+          for name in ids:
+              key = f"{name}/{version}"
+              assert assets[key]["type"] == "package"
+              folder = Path(os.environ["NUGET_PACKAGES"]) / assets[key]["path"]
+              source = json.loads((folder / ".nupkg.metadata").read_text())["source"]
+              assert source == "https://api.nuget.org/v3/index.json", (key, source)
+              filename = f"{name}.{version}.nupkg"
+              downloaded = folder / filename.lower()
+              with ZipFile(downloaded) as public, ZipFile(temp / "staged" / filename) as built:
+                  # NuGet.org adds a repository signature after upload.
+                  assert set(public.namelist()) - {".signature.p7s"} == set(built.namelist()), key
+                  for entry in built.namelist():
+                      assert public.read(entry) == built.read(entry), (key, entry)
+                  repo = ET.fromstring(public.read(name + ".nuspec")).find(".//{*}repository")
+                  commit = repo.get("commit") if repo is not None else None
+                  if commit:
+                      assert commit == "37e1941d4dbbaae1c25970e4ce1cd4245a265e7e", (key, commit)
+                  print(f"MATCH {key} from {source} commit={commit}")
+              shutil.copyfile(downloaded, release / filename)
+          subprocess.run(["python3", ".github/scripts/verify-release.py", str(release),
+                          version, str(temp / "validated")], check=True)
+      - name: Run consumer and compile migration using only restored packages
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/app"
+          dotnet run --project Consumer.csproj -c Release --no-restore
+          for item in Initial.cs Initial.Designer.cs ModelSnapshot.cs; do test -s "$item"; done
+          dotnet build Consumer.csproj -c Release --no-restore
+          echo "PASS: migration, designer and model snapshot compiled"
