@@ -249,6 +249,43 @@ The [transaction tests](Codehard.Functional.EntityFramework.Tests/DbTransactionT
 dotnet test src/Codehard.Functional/Codehard.Functional.EntityFramework.Tests --filter FullyQualifiedName~DbTransactionTests
 ```
 
+### Compose a database workflow with Eff
+
+Use `ToEff(db)` when the next step returns an `Eff`. For example, given a notification function that accepts a saved order ID, put the transaction around the database work only.
+
+```csharp
+static Eff<int> PlaceOrder(ShopContext db, string description, Func<int, Eff<Unit>> sendNotification) =>
+    from id in OrderWorkflows.CreateOrder(description).InTransaction().ToEff(db)
+    from _ in sendNotification(id)
+    select id;
+
+// Stand-in for the application's notification service.
+static Eff<Unit> Notify(int id) => Eff<Unit>.LiftIO(IO.lift(() =>
+{
+    Console.WriteLine($"Order {id} committed");
+    return Prelude.unit;
+}));
+
+Fin<int> result = await PlaceOrder(db, "Lunch", Notify).RunAsync(env);
+```
+
+The notification runs after commit. A database failure skips it. A notification failure returns a failed `Fin<int>` and leaves the order committed. Retrying the whole operation could create a second order. For reliable delivery, save an outbox entry in the same transaction as the order.
+
+### Lift into a generic MonadIO target
+
+Import `LanguageExt.Traits` for `K` and `MonadIO`. Use `Db<TContext>.LiftDb<M, A>` when the caller chooses the target monad. It accepts both a concrete workflow and its `K<Db<TContext>, A>` representation.
+
+```csharp
+static K<M, int> SaveOrder<M>(ShopContext db, string description)
+    where M : MonadIO<M> =>
+    Db<ShopContext>.LiftDb<M, int>(OrderWorkflows.CreateOrder(description).InTransaction(), db);
+
+K<Eff, int> save = SaveOrder<Eff>(db, "Dinner");
+Fin<int> dinner = await save.As().RunAsync(env);
+```
+
+`ToEff(db)` is shorthand for `Db<TContext>.LiftDb<Eff, A>(workflow, db).As()`. Both forms supply the context and lift the deferred IO into the target monad. They use the execution environment's cancellation token. Keep the caller-owned context alive through execution. Neither helper starts a transaction or calls `Save()` on its own.
+
 ### Migrate from generated DbContext wrappers
 
 If you explicitly enabled `EffDbContextGenerator`, remove the analyzer registration and keep a normal reference to `Codehard.Functional.EntityFramework`. The generator has been removed. Projects using only the standard NuGet reference already use the runtime API.

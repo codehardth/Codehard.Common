@@ -103,6 +103,16 @@ public abstract class Db<TContext> :
     public static Db<TContext, A> Lift<A>(IO<A> io) =>
         new(ReaderT<TContext, IO, A>.LiftIO(io));
 
+    /// <summary>Supply the context and lift the deferred workflow into a monad that supports IO.</summary>
+    /// <remarks>The caller owns the context and must keep it alive through execution.</remarks>
+    public static K<M, A> LiftDb<M, A>(K<Db<TContext>, A> workflow, TContext context)
+        where M : MonadIO<M>
+    {
+        ArgumentNullException.ThrowIfNull(workflow);
+        ArgumentNullException.ThrowIfNull(context);
+        return M.LiftIO(workflow.Run(context));
+    }
+
     /// <summary>Read the current context.</summary>
     public static Db<TContext, TContext> Ask() => Asks(ctx => ctx).As();
 
@@ -220,4 +230,9 @@ public static class DbExtensions
     /// <summary>Supply the context. The returned IO runs when Run or RunAsync is called.</summary>
     public static IO<A> Run<TContext, A>(this K<Db<TContext>, A> db, TContext context)
         where TContext : DbContext => db.As().RunDb.Run(context).As();
+
+    /// <summary>Lift the workflow into a deferred Eff using the caller's context.</summary>
+    /// <remarks>Apply InTransaction before ToEff to commit before the next effect runs.</remarks>
+    public static Eff<A> ToEff<TContext, A>(this K<Db<TContext>, A> workflow, TContext context)
+        where TContext : DbContext => Db<TContext>.LiftDb<Eff, A>(workflow, context).As();
 }

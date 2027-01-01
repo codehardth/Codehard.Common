@@ -3,6 +3,7 @@ using System.Data.Common;
 using Codehard.Functional.EntityFramework.Monads;
 using LanguageExt;
 using LanguageExt.Common;
+using LanguageExt.Traits;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -88,6 +89,55 @@ public sealed class DbTransactionTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ToEffCommitsBeforeNotificationAndPreservesNotificationFailure()
+    {
+        var failure = Error.New(7102, "Notification failed");
+        int? notifiedId = null;
+        Eff<Unit> Notify(int id)
+        {
+            Assert.Null(db.Database.CurrentTransaction);
+            notifiedId = id;
+            return Prelude.FailEff<Unit>(failure);
+        }
+
+        K<Db<Store>, int> insert = Insert("order").InTransaction();
+        Eff<int> workflow =
+            from id in insert.ToEff(db)
+            from _ in Notify(id)
+            select id;
+
+        Assert.Null(notifiedId);
+        Assert.Empty(await SavedLabels());
+        var result = await workflow.RunAsync();
+
+        Assert.True(notifiedId > 0);
+        Assert.True(result.Match(_ => false, error => error == failure));
+        Assert.Equal(new[] { "order" }, await SavedLabels());
+    }
+
+    [Fact]
+    public async Task ToEffRollsBackDomainFailureAndSkipsTheNextEffect()
+    {
+        var rejected = Error.New(7103, "Rejected");
+        var notified = false;
+        var create =
+            from id in Insert("rejected")
+            from value in Db<Store>.Fail<int>(rejected)
+            select value;
+        Eff<int> workflow =
+            from id in create.InTransaction().ToEff(db)
+            from _ in Eff<bool>.LiftIO(IO.lift(() => notified = true))
+            select id;
+
+        var result = await workflow.RunAsync();
+
+        Assert.True(result.Match(_ => false, error => error == rejected));
+        Assert.False(notified);
+        Assert.Null(db.Database.CurrentTransaction);
+        Assert.Empty(await SavedLabels());
+    }
+
+    [Fact]
     public async Task FailureRollsBackAllSavesBeforeOuterRecoveryAndPreservesDomainError()
     {
         var rejected = Error.New(7101, "Rejected");
@@ -119,8 +169,10 @@ public sealed class DbTransactionTests : IAsyncLifetime
         Assert.Empty(await SavedLabels());
     }
 
-    [Fact]
-    public async Task CancellationAfterSaveRollsBackEvenIfLastOperationReturnsSuccess()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancellationAfterSaveRollsBackEvenIfLastOperationReturnsSuccess(bool asEffect)
     {
         using var source = new CancellationTokenSource();
         using var env = EnvIO.New(token: source.Token);
@@ -136,8 +188,17 @@ public sealed class DbTransactionTests : IAsyncLifetime
             from result in cancel
             select result;
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-            await workflow.InTransaction().Run(db).RunAsync(env));
+        var transaction = workflow.InTransaction();
+        if (asEffect)
+        {
+            var result = await transaction.ToEff(db).RunAsync(env);
+            Assert.True(result.IsFail);
+        }
+        else
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+                await transaction.Run(db).RunAsync(env));
+        }
 
         Assert.True(source.IsCancellationRequested);
         Assert.Equal(CancellationToken.None, probe.RollbackToken);
