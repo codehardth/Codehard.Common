@@ -1,3 +1,4 @@
+using Codehard.Functional.EntityFramework.Monads;
 using Codehard.Infrastructure.EntityFramework.Extensions;
 using LanguageExt;
 using Microsoft.EntityFrameworkCore;
@@ -46,6 +47,21 @@ public sealed class SeqNavigationExtensionsTests
         Assert.Empty(db.ChangeTracker.Entries());
         var loaded = await query.SingleAsync();
         Assert.Equal("widget", Assert.Single(loaded.Lines).Product!.Name);
+        Assert.Empty(db.ChangeTracker.Entries());
+    }
+
+    [Fact]
+    public async Task DbQueryWithComposesIncludeSeqAndThenInclude()
+    {
+        await using var db = new CustomStore();
+        await db.Seed();
+
+        var workflow = Db<CustomStore>.Query<Order>()
+            .With(q => q.AsNoTracking().IncludeSeq(o => o.Lines).ThenInclude(line => line.Product))
+            .ToListDb();
+
+        var order = Assert.Single(await workflow.Run(db).RunAsync());
+        Assert.Equal("widget", Assert.Single(order.Lines).Product!.Name);
         Assert.Empty(db.ChangeTracker.Entries());
     }
 
