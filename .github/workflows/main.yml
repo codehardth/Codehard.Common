@@ -54,6 +54,21 @@ jobs:
         env:
           RELEASE_VERSION: ${{ steps.pack.outputs.version }}
         run: bash .github/consumer/test.sh "$RUNNER_TEMP/release" "$RELEASE_VERSION"
+      - name: Compare public API against preview.3
+        env:
+          RELEASE_VERSION: ${{ steps.pack.outputs.version }}
+        run: bash .github/consumer/compare-api.sh "$RUNNER_TEMP/release" "$RELEASE_VERSION"
+      - name: Check a unique CI version without modifying the release feed
+        if: github.event_name == 'pull_request'
+        env:
+          RELEASE_VERSION: ${{ steps.pack.outputs.version }}
+        shell: bash
+        run: |
+          version="${RELEASE_VERSION%%-*}-ci.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
+          dotnet pack src/Codehard.Core.sln -c Release --no-build -o "$RUNNER_TEMP/ci-packed" \
+            -p:Version="$version" -p:PackageVersion="$version"
+          python3 .github/scripts/verify-release.py "$RUNNER_TEMP/ci-packed" "$version" "$RUNNER_TEMP/ci-feed"
+          bash .github/consumer/test.sh "$RUNNER_TEMP/ci-feed" "$version"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push'
         with:
