@@ -1,19 +1,19 @@
 # Codehard.Functional
 
-[Repository overview](../../README.md) · [Common](../Codehard.Common/README.md) · [Infrastructure](../Codehard.Infrastructure/README.md)
+[Repository overview](https://github.com/codehardth/Codehard.Common/blob/main/README.md) · [Common](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Common/README.md) · [Infrastructure](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Infrastructure/README.md)
 
 Use `Option<T>` for a value that may be absent, `Fin<T>` for a completed operation that can fail and `Eff<T>` for work you want to run later. The 4.x preview targets .NET 10 and LanguageExt.Core 5.0.0-beta-78.
 
 | NuGet package | Where to start |
 | --- | --- |
-| [Codehard.Functional](https://www.nuget.org/packages/Codehard.Functional/) · [source](Codehard.Functional/) | Read a sequence with `FirstOrNone` or `SingleOrNoneEff` and build filters with `WhereOptional`. |
-| [Codehard.Functional.AspNetCore](https://www.nuget.org/packages/Codehard.Functional.AspNetCore/) · [source](Codehard.Functional.AspNetCore/) | Execute an effect with `RunToResultAsync`, stream a response with `RunToStreamingResultAsync` or map a `Fin<T>` with `MatchToResult`. |
-| [Codehard.Functional.EntityFramework](https://www.nuget.org/packages/Codehard.Functional.EntityFramework/) · [source](Codehard.Functional.EntityFramework/) | Query `Option<T>` properties, map `Seq<T>` collections, wrap EF calls in effects or compose `Db<TContext, A>` workflows. |
-| [Codehard.Functional.Logger](https://www.nuget.org/packages/Codehard.Functional.Logger/) · [source](Codehard.Functional.Logger/) | Wrap an effect with `WithLog` or log an existing failure with `LogIfFail`. |
-| [Codehard.Functional.MediatR](https://www.nuget.org/packages/Codehard.Functional.MediatR/) · [source](Codehard.Functional.MediatR/) | Return `Fin<T>` from handlers and call them via `SendCommandEff` or `SendQueryEff`. |
-| [Codehard.Functional.MassTransit](https://www.nuget.org/packages/Codehard.Functional.MassTransit/) · [source](Codehard.Functional.MassTransit/) | Publish with `PublishAsEff` or convert a success/fault response task with `ToEff`. |
-| [Codehard.Functional.Marten](https://www.nuget.org/packages/Codehard.Functional.Marten/) · [source](Codehard.Functional.Marten/) | Query documents with `SingleOrNoneEff` and persist session changes with `SaveChangesEff`. |
-| [Codehard.Functional.FSharp](https://www.nuget.org/packages/Codehard.Functional.FSharp/) · [source](Codehard.Functional.FSharp/) | Convert an F# result with `ToFin` or `ToEff` by supplying an error mapper. |
+| [Codehard.Functional](https://www.nuget.org/packages/Codehard.Functional/) · [source](https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Functional/Codehard.Functional) | Read a sequence with `FirstOrNone` or `SingleOrNoneEff` and build filters with `WhereOptional`. |
+| [Codehard.Functional.AspNetCore](https://www.nuget.org/packages/Codehard.Functional.AspNetCore/) · [source](https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Functional/Codehard.Functional.AspNetCore) | Execute an effect with `RunToResultAsync`, stream a response with `RunToStreamingResultAsync` or map a `Fin<T>` with `MatchToResult`. |
+| [Codehard.Functional.EntityFramework](https://www.nuget.org/packages/Codehard.Functional.EntityFramework/) · [source](https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Functional/Codehard.Functional.EntityFramework) | Query `Option<T>` properties, map `Seq<T>` collections, wrap EF calls in effects or compose `Db<TContext, A>` workflows. |
+| [Codehard.Functional.Logger](https://www.nuget.org/packages/Codehard.Functional.Logger/) · [source](https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Functional/Codehard.Functional.Logger) | Wrap an effect with `WithLog` or log an existing failure with `LogIfFail`. |
+| [Codehard.Functional.MediatR](https://www.nuget.org/packages/Codehard.Functional.MediatR/) · [source](https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Functional/Codehard.Functional.MediatR) | Return `Fin<T>` from handlers and call them via `SendCommandEff` or `SendQueryEff`. |
+| [Codehard.Functional.MassTransit](https://www.nuget.org/packages/Codehard.Functional.MassTransit/) · [source](https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Functional/Codehard.Functional.MassTransit) | Publish with `PublishAsEff` or convert a success/fault response task with `ToEff`. |
+| [Codehard.Functional.Marten](https://www.nuget.org/packages/Codehard.Functional.Marten/) · [source](https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Functional/Codehard.Functional.Marten) | Query documents with `SingleOrNoneEff` and persist session changes with `SaveChangesEff`. |
+| [Codehard.Functional.FSharp](https://www.nuget.org/packages/Codehard.Functional.FSharp/) · [source](https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Functional/Codehard.Functional.FSharp) | Convert an F# result with `ToFin` or `ToEff` by supplying an error mapper. |
 
 ## Design principles
 
@@ -28,7 +28,7 @@ A score file can be empty or contain one integer. Zero is a valid score. Extra l
 In a .NET 10 console project, install the package and create a sample file.
 
 ```sh
-dotnet add package Codehard.Functional --version 4.0.0-preview.3
+dotnet add package Codehard.Functional --version 4.0.0-preview.4
 echo 0 > score.txt
 ```
 
@@ -72,7 +72,7 @@ Console.WriteLine(result);
 | A single line containing `abc` | `Fail(Expected an integer score.)` |
 | Missing or unreadable file | File I/O failure |
 
-For an in-memory sequence where only the first item matters, [FirstOrNone](Codehard.Functional.Tests/FirstOrNoneTests.cs) returns an `Option<T>` directly.
+For an in-memory sequence where only the first item matters, [FirstOrNone](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Functional/Codehard.Functional.Tests/FirstOrNoneTests.cs) returns an `Option<T>` directly.
 
 ## Return an MVC result
 
@@ -150,7 +150,7 @@ public sealed class ExportsController(IExportService service) : ControllerBase
 }
 ```
 
-Resources stay open until the response finishes, and a client disconnect cancels the effect. MVC already disposes the stream of a `FileStreamResult`, so do not register that same stream with `use()`. Keep unrelated transactions and connections out of this longer scope. See the [streaming tests](Codehard.Functional.AspNetCore.Tests/StreamingResultTests.cs).
+Resources stay open until the response finishes, and a client disconnect cancels the effect. MVC already disposes the stream of a `FileStreamResult`, so do not register that same stream with `use()`. Keep unrelated transactions and connections out of this longer scope. See the [streaming tests](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Functional/Codehard.Functional.AspNetCore.Tests/StreamingResultTests.cs).
 
 ### Upgrade an MVC app to preview.3
 
@@ -161,7 +161,7 @@ These changes compile without a warning. Check for them before upgrading.
 
 ## Compose EF Core operations
 
-Add `Codehard.Functional.EntityFramework` to the [SQLite example](../Codehard.Infrastructure/README.md#save-a-record-edit). Keep its `Order` and `ShopContext` types. In `OrderWorkflows.cs`, define the write and read workflows.
+Add `Codehard.Functional.EntityFramework` to the [SQLite example](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Infrastructure/README.md#save-a-record-edit). Keep its `Order` and `ShopContext` types. In `OrderWorkflows.cs`, define the write and read workflows.
 
 ```csharp
 using System.Collections.Generic;
@@ -212,7 +212,7 @@ public static Db<ShopContext, List<Order>> DraftPage(int offset) =>
         .ToListDb();
 ```
 
-Each run calls the delegate on the supplied context. Compose the supplied query and leave materialization to `ToListDb()`, which calls EF's `ToListAsync` with the current IO cancellation token. The delegate can also change the element type with `Select`, or load a [mapped Seq navigation](Codehard.Functional.EntityFramework/SeqNavigation.md) with `.With(q => q.IncludeSeq(o => o.Lines))`. For scalar operations such as `CountAsync`, use `ShopDb.LiftAsync((ctx, ct) => ctx.Orders.CountAsync(ct))`.
+Each run calls the delegate on the supplied context. Compose the supplied query and leave materialization to `ToListDb()`, which calls EF's `ToListAsync` with the current IO cancellation token. The delegate can also change the element type with `Select`, or load a [mapped Seq navigation](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Functional/Codehard.Functional.EntityFramework/SeqNavigation.md) with `.With(q => q.IncludeSeq(o => o.Lines))`. For scalar operations such as `CountAsync`, use `ShopDb.LiftAsync((ctx, ct) => ctx.Orders.CountAsync(ct))`.
 
 ### Tracking and lookup behavior
 
@@ -220,13 +220,13 @@ Each run calls the delegate on the supplied context. Compose the supplied query 
 - `Find` checks tracked entities first. After `Remove(order)` marks an existing tracked order as deleted, `Find` still returns `Some(order)` until the deletion is saved. A missing row returns `None`. Invalid keys and database failures propagate.
 - `Find` copies the key array when you build the workflow. For composite keys, pass values in model order, e.g. `ShopDb.Find<Line>(orderId, lineNumber)`. The predicate `.Where(o => o.Id == id)` reads the captured variable `id` at execution time. Reassigning it before a later run changes that query.
 
-Use a context scoped to the unit of work. `Save()` persists **all pending changes** on that context. The caller owns any transaction, and recovering from an error does not undo earlier saves. See the [workflow tests](Codehard.Functional.EntityFramework.Tests/DbMonadTests.cs), [operation tests](Codehard.Functional.EntityFramework.Tests/DbOperationsTests.cs) and [cancellation tests](Codehard.Functional.EntityFramework.Tests/DbMonadRegressionTests.cs).
+Use a context scoped to the unit of work. `Save()` persists **all pending changes** on that context. The caller owns any transaction, and recovering from an error does not undo earlier saves. See the [workflow tests](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Functional/Codehard.Functional.EntityFramework.Tests/DbMonadTests.cs), [operation tests](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Functional/Codehard.Functional.EntityFramework.Tests/DbOperationsTests.cs) and [cancellation tests](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Functional/Codehard.Functional.EntityFramework.Tests/DbMonadRegressionTests.cs).
 
 ### Migrate from generated DbContext wrappers
 
 If you explicitly enabled `EffDbContextGenerator`, remove the analyzer registration and keep a normal reference to `Codehard.Functional.EntityFramework`. The generator has been removed. Projects using only the standard NuGet reference already use the runtime API.
 
-Use `Db<TContext, A>` as shown above to supply the context at execution time. If you already have a context, import `Microsoft.EntityFrameworkCore` and call `db.SaveChangesAsyncEff()` or `db.FindAsyncEff<Order>(id)` directly. For inserts, `db.AddEff(order)` wraps synchronous `Add`. If your value generator needs asynchronous I/O, use `ShopDb.Add(order)` from the example above, which calls `AddAsync`. See the [SQLite effect test](Codehard.Functional.EntityFramework.Tests/FunctionalDbContextTests.cs).
+Use `Db<TContext, A>` as shown above to supply the context at execution time. If you already have a context, import `Microsoft.EntityFrameworkCore` and call `db.SaveChangesAsyncEff()` or `db.FindAsyncEff<Order>(id)` directly. For inserts, `db.AddEff(order)` wraps synchronous `Add`. If your value generator needs asynchronous I/O, use `ShopDb.Add(order)` from the example above, which calls `AddAsync`. See the [SQLite effect test](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Functional/Codehard.Functional.EntityFramework.Tests/FunctionalDbContextTests.cs).
 
 ## Map Option and Seq in EF Core
 
@@ -252,13 +252,13 @@ await db.Players.Where(x => x.Id == id).ExecuteUpdateAsync(u => u
     .SetProperty(x => x.Name.ToNullable(), (string?)null));
 ```
 
-The update writes `Some(0)` and `None` in one command. The [Option query guide](Codehard.Functional.EntityFramework/OptionQueries.md) lists the supported and unsupported forms, how fallbacks are evaluated, and migration from `OptionConverter<int>`, which writes both `None` and `Some(0)` as zero.
+The update writes `Some(0)` and `None` in one command. The [Option query guide](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Functional/Codehard.Functional.EntityFramework/OptionQueries.md) lists the supported and unsupported forms, how fallbacks are evaluated, and migration from `OptionConverter<int>`, which writes both `None` and `Some(0)` as zero.
 
-For a child collection exposed as `Seq<T>`, map it once with `HasManySeq(o => o.Lines)` and load it with `IncludeSeq(o => o.Lines)`. The entity needs a private `SeqNavigation<T>` adapter. The [Seq navigation guide](Codehard.Functional.EntityFramework/SeqNavigation.md) shows the complete record, mapping and replacement.
+For a child collection exposed as `Seq<T>`, map it once with `HasManySeq(o => o.Lines)` and load it with `IncludeSeq(o => o.Lines)`. The entity needs a private `SeqNavigation<T>` adapter. The [Seq navigation guide](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Functional/Codehard.Functional.EntityFramework/SeqNavigation.md) shows the complete record, mapping and replacement.
 
 ## Run focused tests
 
-From the repository root, these projects cover the examples above. The EF tests use SQLite by default. For the full suite and the PostgreSQL requirement for Marten, see [Build and test from source](../../README.md#build-and-test-from-source).
+From the repository root, these projects cover the examples above. The EF tests use SQLite by default. For the full suite and the PostgreSQL requirement for Marten, see [Build and test from source](https://github.com/codehardth/Codehard.Common/blob/main/README.md#build-and-test-from-source).
 
 ```sh
 dotnet test src/Codehard.Functional/Codehard.Functional.Tests

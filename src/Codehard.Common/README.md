@@ -1,22 +1,22 @@
 # Codehard.Common
 
-[Repository overview](../../README.md) · [Functional](../Codehard.Functional/README.md) · [Infrastructure](../Codehard.Infrastructure/README.md)
+[Repository overview](https://github.com/codehardth/Codehard.Common/blob/main/README.md) · [Functional](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Functional/README.md) · [Infrastructure](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Infrastructure/README.md)
 
 These packages cover everyday .NET helpers, ASP.NET Core responses and domain modeling. You can use the domain types and specifications without EF Core or LanguageExt.
 
 | NuGet package | What it provides |
 | --- | --- |
-| [Codehard.Common](https://www.nuget.org/packages/Codehard.Common/) · [source](Codehard.Common/) | String and sequence extensions, Thai formatting, HTTP content helpers and JSON converters for `DateOnly` and `TimeOnly`. |
-| [Codehard.Common.AspNetCore](https://www.nuget.org/packages/Codehard.Common.AspNetCore/) · [source](Codehard.Common.AspNetCore/) | Paginated MVC results, environment attributes, file helpers and request/response logging middleware. |
-| [Codehard.Common.DomainModel](https://www.nuget.org/packages/Codehard.Common.DomainModel/) · [source](Codehard.Common.DomainModel/) | Entities, aggregate roots, domain events, specifications, repository contracts and `Money`. |
-| [Codehard.DomainModel.Generator](https://www.nuget.org/packages/Codehard.DomainModel.Generator/) · [source](Codehard.DomainModel.Generator/) | A C# source generator for nested specification classes. |
+| [Codehard.Common](https://www.nuget.org/packages/Codehard.Common/) · [source](https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Common/Codehard.Common) | String and sequence extensions, Thai formatting, HTTP content helpers and JSON converters for `DateOnly` and `TimeOnly`. |
+| [Codehard.Common.AspNetCore](https://www.nuget.org/packages/Codehard.Common.AspNetCore/) · [source](https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Common/Codehard.Common.AspNetCore) | Paginated MVC results, environment attributes, file helpers and request/response logging middleware. |
+| [Codehard.Common.DomainModel](https://www.nuget.org/packages/Codehard.Common.DomainModel/) · [source](https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Common/Codehard.Common.DomainModel) | Entities, aggregate roots, domain events, specifications, repository contracts and `Money`. |
+| [Codehard.DomainModel.Generator](https://www.nuget.org/packages/Codehard.DomainModel.Generator/) · [source](https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Common/Codehard.DomainModel.Generator) | A C# source generator for nested specification classes. |
 
 ## Format a display label
 
 In a .NET 10 console project, add the base package.
 
 ```sh
-dotnet add package Codehard.Common --version 4.0.0-preview.3
+dotnet add package Codehard.Common --version 4.0.0-preview.4
 ```
 
 The fallback extensions live in `System`. Import `Codehard.Common.Extensions` for Thai formatting.
@@ -36,7 +36,7 @@ Console.WriteLine(label.ToThaiNumber()); // Order ๑๐๒
 In a separate console project, add the domain package and derive from `ExpressionSpecification<T>` to define the rule once.
 
 ```sh
-dotnet add package Codehard.Common.DomainModel --version 4.0.0-preview.3
+dotnet add package Codehard.Common.DomainModel --version 4.0.0-preview.4
 ```
 
 ```csharp
@@ -62,13 +62,13 @@ public sealed class BahtAtLeast(decimal minimum)
 
 On the array, `Apply` filters with `IsSatisfiedBy`. On `IQueryable<Money>`, it adds the rule's expression to the query. `Count()` executes it.
 
-`AsQueryable()` here still uses the in-memory provider. With EF Core, start from a mapped query and check that the database provider can translate the expression. See [EF Core mappings](../Codehard.Infrastructure/README.md) for storing `Money`.
+`AsQueryable()` here still uses the in-memory provider. With EF Core, start from a mapped query and check that the database provider can translate the expression. See [EF Core mappings](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Infrastructure/README.md) for storing `Money`.
 
 ### Generate specifications
 
 Add `Codehard.DomainModel.Generator` alongside `Codehard.Common.DomainModel` in the project containing your partial aggregate. Import `Codehard.Common.DomainModel.Attributes` and mark a supported predicate field with `[Specification]`. A field named `Active` on `Customer` produces `Customer.ActiveSpecification`.
 
-The [generator tests](Codehard.DomainModel.Generator.Tests/SpecificationGeneratorTests.cs) show the full aggregate declarations, supported delegate and expression shapes, and generated constructor arguments.
+The [generator tests](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Common/Codehard.DomainModel.Generator.Tests/SpecificationGeneratorTests.cs) show the full aggregate declarations, supported delegate and expression shapes, and generated constructor arguments.
 
 ## Return a page from MVC
 
@@ -86,11 +86,11 @@ public sealed class OrdersController : ControllerBase
 }
 ```
 
-The [result](Codehard.Common.AspNetCore/ActionResults/PaginatedQueryResult.cs) writes the supplied values as JSON. Apply ordering, paging and counting in your query.
+The [result](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Common/Codehard.Common.AspNetCore/ActionResults/PaginatedQueryResult.cs) writes the supplied values as JSON. Apply ordering, paging and counting in your query.
 
 ## Run the tests
 
-From the repository root, target the test projects directly. The [area solution](Codehard.Common.sln) contains only the three runtime libraries.
+From the repository root, target the test projects directly. The [area solution](https://github.com/codehardth/Codehard.Common/blob/main/src/Codehard.Common/Codehard.Common.sln) contains only the three runtime libraries.
 
 ```sh
 dotnet test src/Codehard.Common/Codehard.Common.Tests

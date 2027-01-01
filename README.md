@@ -17,7 +17,7 @@ The 4.x preview targets .NET 10. The functional packages use LanguageExt.Core 5.
 ```sh
 dotnet new console -n ScoreDemo -f net10.0
 cd ScoreDemo
-dotnet add package Codehard.Functional --version 4.0.0-preview.3
+dotnet add package Codehard.Functional --version 4.0.0-preview.4
 ```
 
 Replace `Program.cs` with this example and run `dotnet run`. A score of zero is valid, so the caller needs to distinguish it from an empty sequence.
