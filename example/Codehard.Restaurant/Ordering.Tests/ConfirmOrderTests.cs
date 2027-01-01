@@ -94,16 +94,62 @@ public sealed class ConfirmOrderTests
         Assert.Equal(new OrderConfirmed(Id, Now), Assert.Single(first.Events));
     }
 
+    private static string[] DraftErrors(Guid id, Seq<OrderLine> lines) =>
+        Order.CreateDraft(id, lines, None).Match(
+            Succ: _ => throw new InvalidOperationException("Expected invalid input."),
+            Fail: errors => errors.ToArray());
+
     [Fact]
     public void Input_validation_reports_every_invalid_field_before_creating_an_order()
     {
-        var result = Order.CreateDraft(Guid.Empty,
-            Seq(new OrderLine(Guid.Empty, 0, -1m), Rice with { Quantity = -2 }), None);
-        var errors = result.Match(Succ: _ => throw new InvalidOperationException("Expected invalid input."), Fail: xs => xs);
+        var errors = DraftErrors(Guid.Empty,
+            Seq(new OrderLine(Guid.Empty, 0, -1m), Rice with { Quantity = -2 }));
 
         Assert.Equal(new[] { "order.id.required", "lines[0].menuItemId.required",
             "lines[0].quantity.invalid", "lines[0].unitPrice.invalid", "lines[1].quantity.invalid" },
-            errors.ToArray());
+            errors);
+    }
+
+    [Fact]
+    public void CreateDraft_accumulates_all_field_errors_on_a_single_line()
+    {
+        var errors = DraftErrors(Id, Seq(new OrderLine(Guid.Empty, 0, -1m)));
+
+        Assert.Equal(new[]
+        {
+            "lines[0].menuItemId.required",
+            "lines[0].quantity.invalid",
+            "lines[0].unitPrice.invalid"
+        }, errors);
+    }
+
+    [Fact]
+    public void CreateDraft_preserves_error_order_and_indexes_across_valid_and_null_lines()
+    {
+        var errors = DraftErrors(Id, Seq(
+            Rice with { Quantity = 0, UnitPrice = -1m },
+            Rice,
+            null!,
+            Rice with { MenuItemId = Guid.Empty, Quantity = -2 }));
+
+        Assert.Equal(new[]
+        {
+            "lines[0].quantity.invalid",
+            "lines[0].unitPrice.invalid",
+            "lines[2].required",
+            "lines[3].menuItemId.required",
+            "lines[3].quantity.invalid"
+        }, errors);
+    }
+
+    [Fact]
+    public void CreateDraft_preserves_valid_lines_in_input_order_including_zero_prices()
+    {
+        var free = Rice with { MenuItemId = Guid.Parse("1d8a2881-bc53-4562-b4ba-53408175b252"), UnitPrice = 0m };
+
+        var draft = Draft(Rice, free);
+
+        Assert.Equal(new[] { Rice, free }, draft.Lines.ToArray());
     }
 
     private sealed class StagingSpy

@@ -29,30 +29,39 @@ internal sealed record Order : IAggregateRoot
         (Id, Lines, Note) = (id, lines, note);
 
     public static Validation<Seq<string>, Order> CreateDraft(
-        Guid id, Seq<OrderLine> lines, Option<string> note)
+        Guid id, Seq<OrderLine> lines, Option<string> note) =>
+        (ValidateId(id), ValidateLines(lines))
+            .Apply((validId, validLines) => new Order(validId, validLines, note))
+            .As();
+
+    private static Validation<Seq<string>, Guid> ValidateId(Guid id) =>
+        id != Guid.Empty
+            ? Validation.Success<Seq<string>, Guid>(id)
+            : Validation.Fail<Seq<string>, Guid>(Seq("order.id.required"));
+
+    // Traverse collects errors in input order. An empty draft is valid until confirmation.
+    private static Validation<Seq<string>, Seq<OrderLine>> ValidateLines(Seq<OrderLine> lines) =>
+        lines.Map((line, index) => (line, index))
+             .Traverse<Validation<Seq<string>>, OrderLine>(x => ValidateLine(x.line, x.index))
+             .As();
+
+    private static Validation<Seq<string>, OrderLine> ValidateLine(OrderLine? line, int index)
     {
-        var errors = Seq<string>();
-        if (id == Guid.Empty) errors = errors.Add("order.id.required");
+        var path = $"lines[{index}]";
+        if (line is null)
+            return Validation.Fail<Seq<string>, OrderLine>(Seq($"{path}.required"));
 
-        var index = 0;
-        foreach (var line in lines)
-        {
-            var path = $"lines[{index++}]";
-            if (line is null)
-            {
-                errors = errors.Add($"{path}.required");
-                continue;
-            }
-            if (line.MenuItemId == Guid.Empty) errors = errors.Add($"{path}.menuItemId.required");
-            if (line.Quantity <= 0) errors = errors.Add($"{path}.quantity.invalid");
-            if (line.UnitPrice < 0) errors = errors.Add($"{path}.unitPrice.invalid");
-        }
-
-        // An empty draft is valid until a caller asks to confirm it.
-        return errors.IsEmpty
-            ? Validation.Success<Seq<string>, Order>(new Order(id, lines, note))
-            : Validation.Fail<Seq<string>, Order>(errors);
+        return (
+            Ensure(line.MenuItemId != Guid.Empty, $"{path}.menuItemId.required"),
+            Ensure(line.Quantity > 0, $"{path}.quantity.invalid"),
+            Ensure(line.UnitPrice >= 0, $"{path}.unitPrice.invalid")
+        ).Apply((_, _, _) => line).As();
     }
+
+    private static Validation<Seq<string>, Unit> Ensure(bool condition, string error) =>
+        condition
+            ? Validation.Success<Seq<string>, Unit>(unit)
+            : Validation.Fail<Seq<string>, Unit>(Seq(error));
 
     // An explicit empty replacement clears a draft. The caller supplies price snapshots.
     public Fin<DomainChange<Order>> ReviseLines(Seq<OrderLine> lines, DateTimeOffset now)
