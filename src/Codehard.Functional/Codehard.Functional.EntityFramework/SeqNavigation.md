@@ -9,7 +9,7 @@ using Codehard.Functional.EntityFramework;
 using LanguageExt;
 using Microsoft.EntityFrameworkCore;
 
-public sealed record OrderLine(string Sku)
+public sealed record OrderLine(string Sku, int Quantity = 1)
 {
     public int Id { get; init; }
     public int OrderId { get; init; }
@@ -64,9 +64,9 @@ var orders = await db.Set<Order>()
 
 Both helpers require a direct property selector. Each sequence needs its own
 readable `ICollection<T>` adapter. Use `IncludeSeq` on an EF Core entity query
-before projecting to a DTO. The public sequence stays ignored, so direct
-`Include(o => o.Lines)` and SQL translation of LanguageExt sequence methods
-remain outside this API. Use `EF.Property` with the mapped name for predicates.
+before projecting to a DTO. The public sequence stays ignored by EF.
+Continue using `IncludeSeq` for eager loading. You can always use
+`EF.Property` with the mapped name for predicates.
 
 ```csharp
 var matching = await db.Set<Order>()
@@ -93,9 +93,71 @@ modelBuilder.Entity<Order>()
 
 Existing manual mappings continue to work with string-based `Include`.
 Switch to `HasManySeq` to register the association used by `IncludeSeq`.
-No extra DbContext options or query interceptors are required.
+Mapping and eager loading alone need no additional options.
+
+> **Warning:** Register `AddSeqTranslator()` before using a mapped sequence in
+> a LINQ predicate or projection. Without it, EF can evaluate
+> `Select(o => o.Lines.Count)` in memory on an unloaded collection and
+> silently return **0 for every order**, even when rows exist. A predicate
+> such as `Where(o => o.Lines.Exists(l => l.Quantity > 0))` can instead
+> throw a translation error. `HasManySeq` and `IncludeSeq` do not register
+> the translator.
+
+## Query a sequence in SQL
+
+Register the translator once on the context options. The same registration
+works with SQLite, PostgreSQL and SQL Server. If a predicate uses an Option
+property, also register `AddOptionalTranslator()`.
+
+```csharp
+protected override void OnConfiguring(DbContextOptionsBuilder options) =>
+    options.UseSqlite("Data Source=orders.db").AddSeqTranslator();
+```
+
+```csharp
+var minimum = 10;
+var matching = await db.Set<Order>()
+    .Where(o => o.Lines.Exists(l => l.Quantity > minimum))
+    .IncludeSeq(o => o.Lines)
+    .ToListAsync();
+
+var summary = await db.Set<Order>()
+    .OrderByDescending(o => o.Lines.Count)
+    .Select(o => new
+    {
+        o.Id,
+        LargeLines = o.Lines.Filter(l => l.Quantity > minimum).Count,
+        AllPositive = o.Lines.ForAll(l => l.Quantity > 0)
+    })
+    .ToListAsync();
+```
+
+The first query selects orders with at least one qualifying line and loads
+**all** lines of those orders. The predicate alone does not mark the
+collection loaded. The summary runs without loading any entities.
+
+| Expression on a mapped Seq | Relational operation | Empty collection |
+| --- | --- | --- |
+| `Exists(p)`, `Any(p)`, `Any()` | `EXISTS` | false |
+| `ForAll(p)`, `All(p)` | `NOT EXISTS` for rows failing the predicate | true |
+| `IsEmpty` | `NOT EXISTS` | true |
+| `Count`, `Length`, LINQ `Count(p)` | Correlated count | 0 |
+
+Use `Filter(p)` or `Where(p)` before a supported operation. Supply inline
+lambdas with provider-translatable bodies. Scalar parameters may be captured.
+A captured delegate has no translatable expression body. The translator
+rejects unsupported uses of a mapped sequence, including returning the raw
+sequence in a projection. For operations such as `Take` or `Map`, load the
+collection with `IncludeSeq`, call `ToListAsync()`, then run the operation
+in memory. SQL ordering and null comparisons follow the EF provider.
 
 ### Inheritance and shared types
+
+With the translator enabled, a LINQ projection or predicate can access the
+mapped property via a base class or an interface constraint, for example
+`orders.Select(o => o.Lines.Count)` where `TOrder : class, IHasLines`
+and `orders` is an `IQueryable<TOrder>` of a concrete mapped type.
+The interface getter determines which implementation is queried.
 
 Inherited properties and virtual overrides use the same sequence mapping.
 The adapter can be private on the base class that declares the sequence.

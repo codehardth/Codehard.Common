@@ -1,6 +1,7 @@
 using System.Linq.Expressions;
 using System.Reflection;
 using LanguageExt;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Microsoft.EntityFrameworkCore.Query;
 
@@ -29,7 +30,9 @@ public static class SeqNavigationExtensions
         where TChild : class
     {
         ArgumentNullException.ThrowIfNull(builder);
-        var (sequence, declaringType) = GetSequence(selector);
+        var property = GetSequence(selector);
+        var sequence = property.Name;
+        var declaringType = DeclaringType(property);
         navigationName ??= sequence + "Navigation";
         ArgumentException.ThrowIfNullOrWhiteSpace(navigationName);
 
@@ -71,15 +74,11 @@ public static class SeqNavigationExtensions
         where TChild : class
     {
         ArgumentNullException.ThrowIfNull(source);
-        var (sequence, declaringType) = GetSequence(selector);
+        var property = GetSequence(selector);
 
         // Follow the query source through operators such as Where and AsNoTracking.
         // The same CLR type can have different adapters in different EF models.
-        var expression = source.Expression;
-        while (expression is MethodCallExpression { Arguments.Count: > 0 } call)
-            expression = call.Arguments[0];
-
-        if (expression is not EntityQueryRootExpression root)
+        if (FindRoot(source.Expression) is not { } root)
             throw new InvalidOperationException("IncludeSeq requires an EF Core entity query.");
 
         // A shared CLR type is identified by the named query root. OfType may
@@ -87,16 +86,32 @@ public static class SeqNavigationExtensions
         var entity = root.EntityType.ClrType == typeof(TEntity)
             ? root.EntityType
             : root.EntityType.Model.FindEntityType(typeof(TEntity));
-        var navigation = entity?.GetNavigations().SingleOrDefault(n =>
-            n[SequenceProperty] is string mapped && mapped == sequence
-            && n[SequenceDeclaringType] as string == declaringType.FullName);
-        if (navigation?.PropertyInfo is not { } adapter || !navigation.IsCollection
-            || navigation.TargetEntityType.ClrType != typeof(TChild))
-            throw new InvalidOperationException(
-                $"Configure '{typeof(TEntity).Name}.{sequence}' with HasManySeq before using IncludeSeq.");
+        var adapter = FindMappedAdapter(entity, property)
+            ?? throw new InvalidOperationException(
+                $"Configure '{typeof(TEntity).Name}.{property.Name}' with HasManySeq before using IncludeSeq.");
 
         var access = Expression.Property(selector.Parameters[0], adapter);
         return source.Include(Expression.Lambda<Func<TEntity, IEnumerable<TChild>>>(access, selector.Parameters));
+    }
+
+    internal static EntityQueryRootExpression? FindRoot(Expression expression)
+    {
+        while (expression is MethodCallExpression { Arguments.Count: > 0 } call)
+            expression = call.Arguments[0];
+
+        return expression as EntityQueryRootExpression;
+    }
+
+    internal static PropertyInfo? FindMappedAdapter(IEntityType? entity, PropertyInfo property)
+    {
+        var declaringType = DeclaringType(property);
+        var navigation = entity?.GetNavigations().SingleOrDefault(n =>
+            n[SequenceProperty] as string == property.Name
+            && n[SequenceDeclaringType] as string == declaringType.FullName);
+        return navigation is { IsCollection: true }
+               && navigation.TargetEntityType.ClrType == property.PropertyType.GenericTypeArguments[0]
+            ? navigation.PropertyInfo
+            : null;
     }
 
     private static PropertyInfo? FindAdapter(Type entityType, string name, Type declaringType)
@@ -116,17 +131,17 @@ public static class SeqNavigationExtensions
         return null;
     }
 
-    private static (string Name, Type DeclaringType) GetSequence<TEntity, TChild>(
+    // Overrides share the original getter slot. A property hidden with new has its own slot.
+    private static Type DeclaringType(PropertyInfo property) =>
+        property.GetMethod!.GetBaseDefinition().DeclaringType!;
+
+    private static PropertyInfo GetSequence<TEntity, TChild>(
         Expression<Func<TEntity, Seq<TChild>>> selector)
     {
         ArgumentNullException.ThrowIfNull(selector);
         if (selector.Body is MemberExpression { Member: PropertyInfo property } member
             && member.Expression == selector.Parameters[0])
-        {
-            // Overrides share the original getter slot. A property declared with
-            // new has its own slot even when the name and child type are identical.
-            return (property.Name, property.GetMethod!.GetBaseDefinition().DeclaringType!);
-        }
+            return property;
 
         throw new ArgumentException("Select a sequence property directly, for example o => o.Lines.", nameof(selector));
     }
