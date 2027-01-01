@@ -2,6 +2,7 @@ using LanguageExt;
 using LanguageExt.Common;
 using LanguageExt.Traits;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using static LanguageExt.Prelude;
 
 namespace Codehard.Functional.EntityFramework.Monads;
@@ -110,6 +111,25 @@ public abstract class Db<TContext> :
     /// <summary>Create and consume a fresh ValueTask once per execution.</summary>
     public static Db<TContext, A> LiftValueTask<A>(Func<TContext, CancellationToken, ValueTask<A>> operation) =>
         new(new(ctx => IO.liftVAsync(io => operation(ctx, io.Token))));
+
+    /// <summary>Track the supplied entity with AddAsync when the workflow runs.</summary>
+    /// <remarks>Call Save explicitly to persist changes. Replaying this operation reuses the same entity instance.</remarks>
+    public static Db<TContext, EntityEntry<TEntity>> Add<TEntity>(TEntity entity) where TEntity : class =>
+        LiftValueTask((ctx, token) => ctx.AddAsync(entity, token));
+
+    /// <summary>Find a tracked or persisted entity by primary key, returning None when it is missing.</summary>
+    /// <remarks>Supply composite keys in EF model order. Invalid keys and database errors propagate.</remarks>
+    public static Db<TContext, Option<TEntity>> Find<TEntity>(params object?[]? keyValues) where TEntity : class
+    {
+        // Keep the caller's key array from changing the lookup before execution.
+        var keys = keyValues?.ToArray();
+        return LiftValueTask((ctx, token) => ctx.FindAsync<TEntity>(keys, token))
+            .Select(entity => Optional(entity));
+    }
+
+    /// <summary>Build a deferred EF query over the entity set of the context supplied at execution.</summary>
+    public static DbQuery<TContext, TEntity> Query<TEntity>() where TEntity : class =>
+        new(ctx => ctx.Set<TEntity>());
 
     /// <summary>Save all pending changes on this context, including any tracked before the workflow.</summary>
     public static Db<TContext, Unit> Save() =>

@@ -161,22 +161,28 @@ These changes compile without a warning. Check for them before upgrading.
 
 ## Compose EF Core operations
 
-Add `Codehard.Functional.EntityFramework` to the [SQLite example](../Codehard.Infrastructure/README.md#save-a-record-edit). Keep its `Order` and `ShopContext` types. In `OrderWorkflows.cs`, describe the insert and save as two steps on the same context.
+Add `Codehard.Functional.EntityFramework` to the [SQLite example](../Codehard.Infrastructure/README.md#save-a-record-edit). Keep its `Order` and `ShopContext` types. In `OrderWorkflows.cs`, define the write and read workflows.
 
 ```csharp
+using System.Collections.Generic;
 using Codehard.Functional.EntityFramework.Monads;
-using Microsoft.EntityFrameworkCore.ChangeTracking;
+using LanguageExt;
+using ShopDb = Codehard.Functional.EntityFramework.Monads.Db<ShopContext>;
 
 public static class OrderWorkflows
 {
-    private static Db<ShopContext, EntityEntry<Order>> AddOrder(string description) =>
-        Db<ShopContext>.LiftValueTask((ctx, ct) =>
-            ctx.Orders.AddAsync(new Order(0, description), ct));
-
     public static Db<ShopContext, int> CreateOrder(string description) =>
-        from added in AddOrder(description)
-        from _ in Db<ShopContext>.Save()
+        from added in ShopDb.Add(new Order(0, description))
+        from _ in ShopDb.Save()
         select added.Entity.Id;
+
+    public static Db<ShopContext, Option<Order>> GetOrder(int id) =>
+        ShopDb.Find<Order>(id);
+
+    public static Db<ShopContext, List<Order>> Drafts() =>
+        ShopDb.Query<Order>()
+            .Where(order => order.Description == "Draft")
+            .ToListDb();
 }
 ```
 
@@ -192,9 +198,35 @@ var orderId = await io.RunAsync(env);
 Console.WriteLine(orderId); // 1 in a fresh database
 ```
 
-`Run(db)` supplies the context and returns `IO<int>`. The first change to the tracker happens during `RunAsync(env)`. EF generates the key on save, so the final `select` reads it after `Save()` succeeds. Running the workflow again inserts another order.
+`Run(db)` supplies the context and returns `IO<int>`. The first change to the tracker happens during `RunAsync(env)`. EF generates the key on save, so the final `select` reads it after `Save()` succeeds. `Add` captures the supplied entity. Call `CreateOrder` again for a fresh entity on each insert.
 
-Use a context scoped to the unit of work. `Save()` persists **all pending changes** on that context. The caller owns any transaction, and recovering from an error does not undo earlier saves. See the [workflow tests](Codehard.Functional.EntityFramework.Tests/DbMonadTests.cs) and [cancellation tests](Codehard.Functional.EntityFramework.Tests/DbMonadRegressionTests.cs).
+### Use EF operators in a workflow
+
+Use `With` for EF operators that take and return an `IQueryable`. For example, this workflow reads a page of orders without tracking them. Import `Microsoft.EntityFrameworkCore` and `System.Linq` and add this method to `OrderWorkflows`.
+
+```csharp
+public static Db<ShopContext, List<Order>> DraftPage(int offset) =>
+    ShopDb.Query<Order>()
+        .Where(order => order.Description == "Draft")
+        .With(q => q.AsNoTracking().OrderBy(order => order.Id).Skip(offset).Take(20))
+        .ToListDb();
+```
+
+Each run calls the delegate on the supplied context. Compose the supplied query and leave materialization to `ToListDb()`, which calls EF's `ToListAsync` with the current IO cancellation token. The delegate can also change the element type with `Select`, or load a [mapped Seq navigation](Codehard.Functional.EntityFramework/SeqNavigation.md) with `.With(q => q.IncludeSeq(o => o.Lines))`. For scalar operations such as `CountAsync`, use `ShopDb.LiftAsync((ctx, ct) => ctx.Orders.CountAsync(ct))`.
+
+### Tracking and lookup behavior
+
+- `Query` follows the context's tracking settings. EF tracks entities by default, so edits to a loaded entity are included in the next `Save()` on that context. Use `.With(q => q.AsNoTracking())` for read-only results.
+- `Find` checks tracked entities first. After `Remove(order)` marks an existing tracked order as deleted, `Find` still returns `Some(order)` until the deletion is saved. A missing row returns `None`. Invalid keys and database failures propagate.
+- `Find` copies the key array when you build the workflow. For composite keys, pass values in model order, e.g. `ShopDb.Find<Line>(orderId, lineNumber)`. The predicate `.Where(o => o.Id == id)` reads the captured variable `id` at execution time. Reassigning it before a later run changes that query.
+
+Use a context scoped to the unit of work. `Save()` persists **all pending changes** on that context. The caller owns any transaction, and recovering from an error does not undo earlier saves. See the [workflow tests](Codehard.Functional.EntityFramework.Tests/DbMonadTests.cs), [operation tests](Codehard.Functional.EntityFramework.Tests/DbOperationsTests.cs) and [cancellation tests](Codehard.Functional.EntityFramework.Tests/DbMonadRegressionTests.cs).
+
+### Migrate from generated DbContext wrappers
+
+If you explicitly enabled `EffDbContextGenerator`, remove the analyzer registration and keep a normal reference to `Codehard.Functional.EntityFramework`. The generator has been removed. Projects using only the standard NuGet reference already use the runtime API.
+
+Use `Db<TContext, A>` as shown above to supply the context at execution time. If you already have a context, import `Microsoft.EntityFrameworkCore` and call `db.SaveChangesAsyncEff()` or `db.FindAsyncEff<Order>(id)` directly. For inserts, `db.AddEff(order)` wraps synchronous `Add`. If your value generator needs asynchronous I/O, use `ShopDb.Add(order)` from the example above, which calls `AddAsync`. See the [SQLite effect test](Codehard.Functional.EntityFramework.Tests/FunctionalDbContextTests.cs).
 
 ## Map Option and Seq in EF Core
 

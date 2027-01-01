@@ -10,7 +10,6 @@
 
     <ItemGroup>
         <PackageReference Include="LanguageExt.Core" Version="5.0.0-beta-78" />
-        <PackageReference Include="Microsoft.CodeAnalysis" Version="5.0.0"/>
         <PackageReference Include="Microsoft.CodeAnalysis.Common" Version="5.0.0" />
         <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
         <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.16" PrivateAssets="all" />
@@ -31,9 +30,7 @@
 
     <ItemGroup>
       <ProjectReference Include="..\..\Codehard.Infrastructure\Codehard.Infrastructure.EntityFramework\Codehard.Infrastructure.EntityFramework.csproj" />
-      <ProjectReference Include="..\Codehard.Functional.EntityFramework\Codehard.Functional.EntityFramework.csproj"
-                        ReferenceOutputAssembly="true"
-                        OutputItemType="Analyzer"/>
+      <ProjectReference Include="..\Codehard.Functional.EntityFramework\Codehard.Functional.EntityFramework.csproj" />
     </ItemGroup>
 
 </Project>
