@@ -226,7 +226,7 @@ Use a context scoped to the unit of work. `Save()` persists **all pending change
 
 If you explicitly enabled `EffDbContextGenerator`, remove the analyzer registration and keep a normal reference to `Codehard.Functional.EntityFramework`. The generator has been removed. Projects using only the standard NuGet reference already use the runtime API.
 
-Use `Db<TContext, A>` as shown above to supply the context at execution time. If you already have a context, import `Microsoft.EntityFrameworkCore` and call `db.SaveChangesAsyncEff()` or `db.FindAsyncEff<Order>(id)` directly. For inserts, `db.AddEff(order)` wraps synchronous `Add`. If your value generator needs asynchronous I/O, use `Db<ShopContext>.LiftValueTask((ctx, ct) => ctx.AddAsync(order, ct))` to keep `AddAsync` semantics. See the [SQLite effect test](Codehard.Functional.EntityFramework.Tests/FunctionalDbContextTests.cs).
+Use `Db<TContext, A>` as shown above to supply the context at execution time. If you already have a context, import `Microsoft.EntityFrameworkCore` and call `db.SaveChangesAsyncEff()` or `db.FindAsyncEff<Order>(id)` directly. For inserts, `db.AddEff(order)` wraps synchronous `Add`. If your value generator needs asynchronous I/O, use `ShopDb.Add(order)` from the example above, which calls `AddAsync`. See the [SQLite effect test](Codehard.Functional.EntityFramework.Tests/FunctionalDbContextTests.cs).
 
 ## Map Option and Seq in EF Core
 
