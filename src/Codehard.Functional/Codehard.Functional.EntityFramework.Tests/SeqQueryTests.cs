@@ -17,8 +17,8 @@ public sealed class SeqQueryTests : IDisposable
         db.AddRange(
             new Order(1),
             new Order(2).Add(5, null),
-            new Order(3).Add(5, 0).Add(15, 15),
-            new Order(4).Add(20, null).Add(20, 5));
+            new Order(3).Add(5, 0, 0.10m).Add(15, 15, 0.25m),
+            new Order(4).Add(20, null).Add(20, 5, 1.75m));
         db.SaveChanges();
         db.ChangeTracker.Clear();
     }
@@ -225,6 +225,163 @@ public sealed class SeqQueryTests : IDisposable
         Assert.Contains("ToListAsync()", error.Message);
     }
 
+    [Fact]
+    public async Task AggregateProjectionUsesSqlWithoutLoadingLines()
+    {
+        var query = Orders.OrderBy(o => o.Id).Select(o => new
+        {
+            Sum = o.Lines.Sum(l => l.Quantity),
+            Average = o.Lines.Average(l => (int?)l.Quantity),
+            Min = o.Lines.Min(l => (int?)l.Quantity),
+            Max = o.Lines.Max(l => (int?)l.Quantity)
+        });
+        var sql = query.ToQueryString();
+        foreach (var function in new[] { "SUM(", "AVG(", "MIN(", "MAX(" })
+            Assert.Contains(function, sql, StringComparison.OrdinalIgnoreCase);
+
+        var rows = await query.ToListAsync();
+        Assert.Equal(new[] { 0, 5, 20, 40 }, rows.Select(r => r.Sum));
+        Assert.Equal(new double?[] { null, 5, 10, 20 }, rows.Select(r => r.Average));
+        Assert.Equal(new int?[] { null, 5, 5, 20 }, rows.Select(r => r.Min));
+        Assert.Equal(new int?[] { null, 5, 15, 20 }, rows.Select(r => r.Max));
+        Assert.Empty(db.ChangeTracker.Entries());
+    }
+
+    [Fact]
+    public void DecimalAggregatesHandleEmptyAllNullAndMixedRows()
+    {
+        var query = Orders.OrderBy(o => o.Id).Select(o => new
+        {
+            Sum = o.Lines.Sum(l => l.Amount),
+            Average = o.Lines.Average(l => l.Amount),
+            Min = o.Lines.Min(l => l.Amount),
+            Max = o.Lines.Max(l => l.Amount)
+        });
+        var sql = query.ToQueryString();
+        foreach (var function in new[] { "SUM(", "AVG(", "MIN(", "MAX(" })
+            Assert.Contains(function, sql, StringComparison.OrdinalIgnoreCase);
+
+        var rows = query.ToArray();
+        Assert.Equal(new decimal?[] { 0, 0, 0.35m, 1.75m }, rows.Select(r => r.Sum));
+        Assert.Equal(new decimal?[] { null, null, 0.175m, 1.75m }, rows.Select(r => r.Average));
+        Assert.Equal(new decimal?[] { null, null, 0.10m, 1.75m }, rows.Select(r => r.Min));
+        Assert.Equal(new decimal?[] { null, null, 0.25m, 1.75m }, rows.Select(r => r.Max));
+        Assert.Empty(db.ChangeTracker.Entries());
+    }
+
+    [Fact]
+    public void FilteredSumAndAverageComposeWithWhereAndOrdering()
+    {
+        var minimum = 10;
+        var query = Orders.Where(o => o.Lines.Filter(l => l.Quantity > minimum).Sum(l => l.Quantity) > 0)
+            .OrderByDescending(o => Enumerable.Average(o.Lines, l => l.Quantity))
+            .Select(o => o.Id);
+        Assert.Equal(new[] { 4, 3 }, query.ToArray());
+        minimum = 15;
+        Assert.Equal(4, query.Single());
+    }
+
+    [Fact]
+    public void NonNullableAggregatesKeepTheSelectedNumericOverload()
+    {
+        var row = Orders.Where(o => o.Id == 3).Select(o => new
+        {
+            Average = Enumerable.Average(o.Lines, l => l.Quantity + (l.Quantity > 10 ? 1 : 0)),
+            Sum = o.Lines.Sum(l => (long)l.Quantity),
+            Min = o.Lines.Min(l => l.Quantity),
+            Max = o.Lines.Max(l => l.Quantity)
+        }).Single();
+        Assert.Equal(10.5, row.Average);
+        Assert.Equal(20L, row.Sum);
+        Assert.Equal(5, row.Min);
+        Assert.Equal(15, row.Max);
+    }
+
+    [Fact]
+    public void EntityContainsUsesTheKeyOfTheCurrentDetachedLine()
+    {
+        var line = db.Set<Line>().AsNoTracking().Single(l => l.Quantity == 15);
+        var query = Orders.Where(o => Enumerable.Contains(o.Lines, line)).Select(o => o.Id);
+        Assert.Contains("WHERE", query.ToQueryString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(3, query.Single());
+        line = db.Set<Line>().AsNoTracking().Single(l => l.OrderId == 2);
+        Assert.Equal(2, query.Single());
+        Assert.Empty(db.ChangeTracker.Entries());
+    }
+
+    [Fact]
+    public void FilteredContainsChecksOnlyMatchingRows()
+    {
+        var line = db.Set<Line>().AsNoTracking().Single(l => l.Quantity == 15);
+        var query = Orders.OrderBy(o => o.Id).Select(o => new
+        {
+            Included = Enumerable.Contains(o.Lines.Where(l => l.Quantity > 10), line),
+            Excluded = Enumerable.Contains(o.Lines.Filter(l => l.Quantity < 10), line)
+        });
+        var rows = query.ToArray();
+        Assert.Equal(new[] { false, false, true, false }, rows.Select(r => r.Included));
+        Assert.All(rows, row => Assert.False(row.Excluded));
+        Assert.Empty(db.ChangeTracker.Entries());
+    }
+
+    [Fact]
+    public void AggregateWithCapturedDelegateIsRejected()
+    {
+        Func<Line, int> selector = l => l.Quantity;
+        Assert.Throws<NotSupportedException>(() => Orders.Select(o => o.Lines.Sum(selector)).ToQueryString());
+    }
+
+    [Fact]
+    public void CustomContainsComparerIsRejected()
+    {
+        var line = new Line(5, null, null);
+        var query = Orders.Select(o => Enumerable.Contains(o.Lines, line, EqualityComparer<Line>.Default));
+        Assert.Throws<NotSupportedException>(() => query.ToQueryString());
+    }
+
+    [Fact]
+    public void NonNullableAggregatesOnEmptyRowsDoNotSilentlyReturnZero()
+    {
+        var empty = Orders.Where(o => o.Id == 1);
+        Assert.Throws<InvalidOperationException>(() =>
+            empty.Select(o => Enumerable.Average(o.Lines, l => l.Quantity)).Single());
+        Assert.Throws<InvalidOperationException>(() => empty.Select(o => o.Lines.Min(l => l.Quantity)).Single());
+        Assert.Throws<InvalidOperationException>(() => empty.Select(o => o.Lines.Max(l => l.Quantity)).Single());
+    }
+
+    [Fact]
+    public void GenericAggregateUsesTheMappedInterfaceAndOptionFilter()
+    {
+        static IQueryable<int> Totals<T>(IQueryable<T> orders) where T : class, IHasLines =>
+            orders.Select(o => o.Lines.Filter(l => l.Discount.IsSome).Sum(l => l.Quantity));
+
+        var query = Totals(Orders.OrderBy(o => o.Id));
+        Assert.Contains("SUM(", query.ToQueryString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(new[] { 0, 0, 20, 20 }, query.ToArray());
+        Assert.Empty(db.ChangeTracker.Entries());
+    }
+
+    [Fact]
+    public void UntranslatableAggregateSelectorDoesNotRunOnTheClient()
+    {
+        var query = Orders.Select(o => o.Lines.Sum(l => ClientOnly(l.Quantity)));
+        Assert.Throws<InvalidOperationException>(() => query.ToQueryString());
+    }
+
+    private static int ClientOnly(int quantity) => quantity + 1;
+
+    [Fact]
+    public async Task CompiledFilteredSumRebindsTheThreshold()
+    {
+        var query = EF.CompileAsyncQuery((Store context, int minimum) =>
+            context.Set<Order>().Where(o => o.Id == 3)
+                .Select(o => o.Lines.Filter(l => l.Quantity > minimum).Sum(l => l.Quantity))
+                .Single());
+        Assert.Equal(20, await query(db, 0));
+        Assert.Equal(15, await query(db, 10));
+        Assert.Equal(0, await query(db, 20));
+    }
+
     private interface IHasLines
     {
         Seq<Line> Lines { get; }
@@ -244,9 +401,9 @@ public sealed class SeqQueryTests : IDisposable
         private ICollection<Line> LineItems => new SeqNavigation<Line>(() => lines, xs => lines = xs);
         public Order(int id) => Id = id;
 
-        public Order Add(int quantity, int? discount)
+        public Order Add(int quantity, int? discount, decimal? amount = null)
         {
-            lines = lines.Add(new Line(quantity, discount));
+            lines = lines.Add(new Line(quantity, discount, amount));
             return this;
         }
     }
@@ -258,7 +415,9 @@ public sealed class SeqQueryTests : IDisposable
         public int OrderId { get; private set; }
         public int Quantity { get; private set; }
         public Option<int> Discount => Prelude.Optional(discount);
-        public Line(int quantity, int? discount) => (Quantity, this.discount) = (quantity, discount);
+        public decimal? Amount { get; private set; }
+        public Line(int quantity, int? discount, decimal? amount) =>
+            (Quantity, this.discount, Amount) = (quantity, discount, amount);
     }
 
     private sealed class Store : Microsoft.EntityFrameworkCore.DbContext
@@ -282,6 +441,7 @@ public sealed class SeqQueryTests : IDisposable
             orders.Property(o => o.Id).ValueGeneratedNever();
             orders.Ignore(o => o.Unmapped);
             orders.HasManySeq(o => o.Lines, Order.Navigation).WithOne().HasForeignKey(l => l.OrderId);
+            model.Entity<Line>().Property(l => l.Amount).HasPrecision(12, 4);
             model.Entity<Line>().HasOptionProperty(l => l.Discount);
         }
     }

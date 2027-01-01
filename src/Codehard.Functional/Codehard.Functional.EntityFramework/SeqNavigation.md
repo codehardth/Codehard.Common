@@ -142,6 +142,9 @@ collection loaded. The summary runs without loading any entities.
 | `ForAll(p)`, `All(p)` | `NOT EXISTS` for rows failing the predicate | true |
 | `IsEmpty` | `NOT EXISTS` | true |
 | `Count`, `Length`, LINQ `Count(p)` | Correlated count | 0 |
+| `Sum(selector)` | Sum with a zero fallback | 0 |
+| `Average(selector)`, `Min(selector)`, `Max(selector)` | Scalar aggregate | null for nullable selectors |
+| `Enumerable.Contains(o.Lines, line)` | Entity membership by key | false |
 
 Use `Filter(p)` or `Where(p)` before a supported operation. Supply inline
 lambdas with provider-translatable bodies. Scalar parameters may be captured.
@@ -150,6 +153,49 @@ rejects unsupported uses of a mapped sequence, including returning the raw
 sequence in a projection. For operations such as `Take` or `Map`, load the
 collection with `IncludeSeq`, call `ToListAsync()`, then run the operation
 in memory. SQL ordering and null comparisons follow the EF provider.
+
+### Aggregates and entity membership
+
+Use a selector directly on the mapped sequence. The example below returns
+one row per order, including orders without lines. It does not load the lines.
+
+```csharp
+var totals = await db.Set<Order>()
+    .OrderBy(o => o.Id)
+    .Select(o => new
+    {
+        o.Id,
+        Units = o.Lines.Sum(l => l.Quantity),
+        LargeUnits = o.Lines.Filter(l => l.Quantity > 10).Sum(l => l.Quantity),
+        Mean = Enumerable.Average(o.Lines, l => (int?)l.Quantity),
+        Smallest = o.Lines.Min(l => (int?)l.Quantity),
+        Largest = o.Lines.Max(l => (int?)l.Quantity)
+    })
+    .ToListAsync();
+```
+
+Use a nullable selector for `Average`, `Min` or `Max` when the sequence can
+be empty, including after a filter. SQL ignores null inputs and returns null
+if there are no values. Materializing that result into a non-nullable value
+type throws. LINQ `Sum` returns zero even for an all-null input. Numeric
+precision and rounding follow the database provider.
+
+With both `LanguageExt` and `System.Linq` in scope, C# can report CS0121 for
+`.Average(...)` on non-nullable numeric selectors and for `.Contains(...)`.
+Use the explicit `Enumerable` form to select LINQ in these cases.
+
+```csharp
+var line = await db.Set<OrderLine>().AsNoTracking().FirstAsync();
+var owner = await db.Set<Order>()
+    .Where(o => Enumerable.Contains(o.Lines, line))
+    .SingleAsync();
+```
+
+Use a persisted entity with a key for `Contains`. EF compares entity keys,
+so the argument can be detached. For a scalar such as an SKU, use
+`o.Lines.Exists(l => l.Sku == sku)`. Custom equality comparers and captured
+selector delegates are unsupported. Keep the selector inside the aggregate.
+A separate `Map` or `Select` on the sequence is outside this translation.
 
 ### Inheritance and shared types
 
