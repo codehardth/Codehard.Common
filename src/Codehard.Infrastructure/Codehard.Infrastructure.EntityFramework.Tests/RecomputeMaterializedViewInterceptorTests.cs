@@ -126,6 +126,36 @@ public class RecomputeMaterializedViewInterceptorTests
         Assert.Equal(0, processor.RecomputeTimes);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProcessorUsesTheExistingTransactionWithoutCompletingIt(bool useAsync)
+    {
+        await using var connection = CreateInMemoryDatabase();
+        var processor = new ProcessorStub();
+        var options = new DbContextOptionsBuilder<TestDbContext>()
+            .UseSqlite(connection)
+            .AddInterceptors(new DomainEventInterceptor<RootCreatedEvent>(processor))
+            .Options;
+        await using var context = new TestDbContext(
+            options,
+            builder => builder.ApplyConfigurationsFromAssemblyFor<TestDbContext>(Assembly.GetExecutingAssembly()),
+            Mock.Of<ILogger<TestDbContext>>());
+        await context.Database.EnsureCreatedAsync();
+
+        await using var transaction = await context.Database.BeginTransactionAsync();
+        context.Add(new Root(Guid.NewGuid(), "root", new List<Child>()));
+        if (useAsync)
+            await context.SaveChangesAsync();
+        else
+            context.SaveChanges();
+
+        Assert.Equal(1, processor.RecomputeTimes);
+        Assert.Same(transaction, context.Database.CurrentTransaction);
+        await transaction.RollbackAsync();
+        Assert.False(await context.Roots.AnyAsync());
+    }
+
     private static SqliteConnection CreateInMemoryDatabase()
     {
         var connection = new SqliteConnection("DataSource=:memory:");

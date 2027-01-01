@@ -118,3 +118,11 @@ jobs:
           dotnet test src/Codehard.Functional/Codehard.Functional.EntityFramework.Tests
           --configuration Release --no-build --filter FullyQualifiedName~SeqQueryTests
           --verbosity normal -- RunConfiguration.TreatNoTestsAsError=true
+      - name: Run transaction composition integration tests
+        env:
+          DB_TRANSACTION_TEST_PROVIDER: ${{ matrix.provider }}
+          DB_TRANSACTION_TEST_CONNECTION: ${{ matrix.provider == 'PostgreSQL' && 'Host=127.0.0.1;Username=postgres' || 'Server=127.0.0.1;User ID=sa;TrustServerCertificate=true' }};Database=db_transaction_tests;Password=Option_tests!${{ github.run_id }}
+        run: >-
+          dotnet test src/Codehard.Functional/Codehard.Functional.EntityFramework.Tests
+          --configuration Release --no-build --filter FullyQualifiedName~DbTransactionTests
+          --verbosity normal -- RunConfiguration.TreatNoTestsAsError=true

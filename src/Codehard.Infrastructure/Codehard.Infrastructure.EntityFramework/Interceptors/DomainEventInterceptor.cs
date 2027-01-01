@@ -36,7 +36,9 @@ public class DomainEventInterceptor<TEvent> : SaveChangesInterceptor
             return result;
         }
 
-        using var transaction = context.Database.BeginTransaction();
+        using var ownedTransaction = context.Database.CurrentTransaction is null
+            ? context.Database.BeginTransaction()
+            : null;
 
         try
         {
@@ -45,11 +47,11 @@ public class DomainEventInterceptor<TEvent> : SaveChangesInterceptor
                 processor.Process(context, expectedEntries);
             }
 
-            transaction.Commit();
+            ownedTransaction?.Commit();
         }
         catch (Exception)
         {
-            transaction.Rollback();
+            ownedTransaction?.Rollback();
 
             throw;
         }
@@ -82,7 +84,9 @@ public class DomainEventInterceptor<TEvent> : SaveChangesInterceptor
             return result;
         }
 
-        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+        await using var ownedTransaction = context.Database.CurrentTransaction is null
+            ? await context.Database.BeginTransactionAsync(cancellationToken)
+            : null;
 
         try
         {
@@ -91,11 +95,13 @@ public class DomainEventInterceptor<TEvent> : SaveChangesInterceptor
                 await processor.ProcessAsync(context, expectedEntries, cancellationToken);
             }
 
-            await transaction.CommitAsync(cancellationToken);
+            if (ownedTransaction is not null)
+                await ownedTransaction.CommitAsync(cancellationToken);
         }
         catch (Exception)
         {
-            await transaction.RollbackAsync(cancellationToken);
+            if (ownedTransaction is not null)
+                await ownedTransaction.RollbackAsync(CancellationToken.None);
 
             throw;
         }

@@ -9,6 +9,7 @@
         <PackageProjectUrl>https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Functional</PackageProjectUrl>
         <RepositoryUrl>https://github.com/codehardth/Codehard.Common/tree/main/src/Codehard.Functional</RepositoryUrl>
         <PackageReleaseNotes>4.0.0-preview.4: Register AddSeqTranslator() to translate predicates and counts over HasManySeq navigations.
+- Wrap a Db workflow in InTransaction() to commit multiple explicit saves together on a relational provider. Use one outer transaction per workflow.
 - Without AddSeqTranslator(), Select(o =&gt; o.Lines.Count) can silently return zero for every row when the collection is unloaded. Mapping and IncludeSeq alone do not enable translation. See SeqNavigation.md.
 - Breaking change for projects that explicitly enabled EffDbContextGenerator as an analyzer. Remove the analyzer reference and replace generated wrappers with DbContext effect extensions or Db&lt;TContext, A&gt; workflows.
 
