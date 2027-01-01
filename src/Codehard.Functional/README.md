@@ -220,7 +220,71 @@ Each run calls the delegate on the supplied context. Compose the supplied query 
 - `Find` checks tracked entities first. After `Remove(order)` marks an existing tracked order as deleted, `Find` still returns `Some(order)` until the deletion is saved. A missing row returns `None`. Invalid keys and database failures propagate.
 - `Find` copies the key array when you build the workflow. For composite keys, pass values in model order, e.g. `ShopDb.Find<Line>(orderId, lineNumber)`. The predicate `.Where(o => o.Id == id)` reads the captured variable `id` at execution time. Reassigning it before a later run changes that query.
 
-Use a context scoped to the unit of work. `Save()` persists **all pending changes** on that context. The caller owns any transaction, and recovering from an error does not undo earlier saves. See the [workflow tests](Codehard.Functional.EntityFramework.Tests/DbMonadTests.cs), [operation tests](Codehard.Functional.EntityFramework.Tests/DbOperationsTests.cs) and [cancellation tests](Codehard.Functional.EntityFramework.Tests/DbMonadRegressionTests.cs).
+Use a context scoped to the unit of work. `Save()` persists **all pending changes** on that context. Without a transaction around the workflow, recovering from an error does not undo earlier saves. See the [workflow tests](Codehard.Functional.EntityFramework.Tests/DbMonadTests.cs), [operation tests](Codehard.Functional.EntityFramework.Tests/DbOperationsTests.cs) and [cancellation tests](Codehard.Functional.EntityFramework.Tests/DbMonadRegressionTests.cs).
+
+### Commit multiple saves together
+
+For a relational provider, wrap the complete workflow once with `InTransaction()`. Each call to `CreateOrder` above saves an order to get its generated ID. Both saves below commit together. If the second fails, the transaction rolls back the first as well.
+
+```csharp
+var pair =
+    from firstId in OrderWorkflows.CreateOrder("First")
+    from secondId in OrderWorkflows.CreateOrder("Second")
+    select (firstId, secondId);
+
+var ids = await pair.InTransaction().Run(db).RunAsync(env);
+```
+
+`ShopDb.Transaction(pair)` is the static form. Both forms use the provider's default isolation unless you specify a level, for example `pair.InTransaction(System.Data.IsolationLevel.Serializable)`. The context and transaction must support that isolation level.
+
+- **Execution.** Each IO run begins a fresh transaction and uses the same context, IO environment and cancellation token for the body. Keep `Save()` explicit. An unsaved change stays in the tracker. Only writes on the participating connection and transaction are covered.
+- **Failure.** An unhandled `Db.Fail`, an exception or cancellation before commit triggers rollback with an uncancelled token. Apply `Catch` or `|` outside `InTransaction()` to recover after rollback. Recovery inside the workflow turns the result into a success and permits commit. Returning `None` or a failure encoded as an ordinary value also counts as success.
+- **Ownership.** The wrapper disposes its transaction and leaves the context to you. It rejects an active EF, enlisted or ambient transaction. If your caller manages a transaction, run the unwrapped workflow on that context. Compose inner operations without additional transaction wrappers.
+- **After rollback.** EF can retain tracked objects, generated keys and pending changes. Discard the failed context and build fresh entities for another attempt. A failure during commit can leave the outcome unknown. The helper never retries. With a [retrying execution strategy](https://learn.microsoft.com/en-us/ef/core/miscellaneous/connection-resiliency#execution-strategies-and-transactions), manage the entire unit of work at the application boundary.
+- **External effects.** The Infrastructure `DomainEventInterceptor` runs its processors in the active EF transaction when one exists. An HTTP request or event already published by a save callback cannot be rolled back. Use an outbox for reliable publication.
+
+The [transaction tests](Codehard.Functional.EntityFramework.Tests/DbTransactionTests.cs) run on SQLite by default. To run the same suite on a server, set `DB_TRANSACTION_TEST_PROVIDER` to `PostgreSQL` or `SqlServer` and `DB_TRANSACTION_TEST_CONNECTION` to a dedicated disposable test database connection string. The tests call `EnsureCreatedAsync` and write rows with a distinct batch ID per test.
+
+```sh
+dotnet test src/Codehard.Functional/Codehard.Functional.EntityFramework.Tests --filter FullyQualifiedName~DbTransactionTests
+```
+
+### Compose a database workflow with Eff
+
+Use `ToEff(db)` when the next step returns an `Eff`. For example, given a notification function that accepts a saved order ID, put the transaction around the database work only.
+
+```csharp
+static Eff<int> PlaceOrder(ShopContext db, string description, Func<int, Eff<Unit>> sendNotification) =>
+    from id in OrderWorkflows.CreateOrder(description).InTransaction().ToEff(db)
+    from _ in sendNotification(id)
+    select id;
+
+// Stand-in for the application's notification service.
+static Eff<Unit> Notify(int id) => Eff<Unit>.LiftIO(IO.lift(() =>
+{
+    Console.WriteLine($"Order {id} committed");
+    return Prelude.unit;
+}));
+
+Fin<int> result = await PlaceOrder(db, "Lunch", Notify).RunAsync(env);
+```
+
+The notification runs after commit. A database failure skips it. A notification failure returns a failed `Fin<int>` and leaves the order committed. Retrying the whole operation could create a second order. For reliable delivery, save an outbox entry in the same transaction as the order.
+
+### Lift into a generic MonadIO target
+
+Import `LanguageExt.Traits` for `K` and `MonadIO`. Use `Db<TContext>.LiftDb<M, A>` when the caller chooses the target monad. It accepts both a concrete workflow and its `K<Db<TContext>, A>` representation.
+
+```csharp
+static K<M, int> SaveOrder<M>(ShopContext db, string description)
+    where M : MonadIO<M> =>
+    Db<ShopContext>.LiftDb<M, int>(OrderWorkflows.CreateOrder(description).InTransaction(), db);
+
+K<Eff, int> save = SaveOrder<Eff>(db, "Dinner");
+Fin<int> dinner = await save.As().RunAsync(env);
+```
+
+`ToEff(db)` is shorthand for `Db<TContext>.LiftDb<Eff, A>(workflow, db).As()`. Both forms supply the context and lift the deferred IO into the target monad. They use the execution environment's cancellation token. Keep the caller-owned context alive through execution. Neither helper starts a transaction or calls `Save()` on its own.
 
 ### Migrate from generated DbContext wrappers
 

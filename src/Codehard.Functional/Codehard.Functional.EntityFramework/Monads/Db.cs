@@ -1,16 +1,18 @@
+using System.Transactions;
 using LanguageExt;
 using LanguageExt.Common;
 using LanguageExt.Traits;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
+using IsolationLevel = System.Data.IsolationLevel;
 using static LanguageExt.Prelude;
 
 namespace Codehard.Functional.EntityFramework.Monads;
 
 /// <summary>A deferred database computation requiring a specific EF Core context.</summary>
 /// <remarks>
-/// The caller owns the context and its transaction. Recovering from a failure does not undo
-/// tracked changes or earlier saves. Discard a failed unit of work before retrying it.
+/// The caller owns the context. Use InTransaction to group explicit saves atomically.
+/// Rolling back the database does not restore the change tracker. Discard a failed unit of work.
 /// </remarks>
 public sealed record Db<TContext, A>(ReaderT<TContext, IO, A> RunDb) : K<Db<TContext>, A>
     where TContext : DbContext
@@ -101,6 +103,16 @@ public abstract class Db<TContext> :
     public static Db<TContext, A> Lift<A>(IO<A> io) =>
         new(ReaderT<TContext, IO, A>.LiftIO(io));
 
+    /// <summary>Supply the context and lift the deferred workflow into a monad that supports IO.</summary>
+    /// <remarks>The caller owns the context and must keep it alive through execution.</remarks>
+    public static K<M, A> LiftDb<M, A>(K<Db<TContext>, A> workflow, TContext context)
+        where M : MonadIO<M>
+    {
+        ArgumentNullException.ThrowIfNull(workflow);
+        ArgumentNullException.ThrowIfNull(context);
+        return M.LiftIO(workflow.Run(context));
+    }
+
     /// <summary>Read the current context.</summary>
     public static Db<TContext, TContext> Ask() => Asks(ctx => ctx).As();
 
@@ -135,6 +147,60 @@ public abstract class Db<TContext> :
     public static Db<TContext, Unit> Save() =>
         LiftAsync((ctx, token) => ctx.SaveChangesAsync(token)).Select(_ => unit);
 
+    /// <summary>Run a composed workflow in a new relational transaction, without an implicit Save.</summary>
+    /// <remarks>
+    /// Apply once around the outer workflow. An active transaction is rejected before running the body.
+    /// A recovered failure is a success, so place recovery outside this boundary to roll back first.
+    /// </remarks>
+    public static Db<TContext, A> Transaction<A>(
+        K<Db<TContext>, A> workflow, IsolationLevel? isolationLevel = null)
+    {
+        ArgumentNullException.ThrowIfNull(workflow);
+        return new(new(ctx => IO.liftVAsync<A>(env => Execute(ctx, env))));
+
+        async ValueTask<A> Execute(TContext ctx, EnvIO env)
+        {
+            var token = env.Token;
+            token.ThrowIfCancellationRequested();
+            var database = ctx.Database;
+            if (!database.IsRelational())
+                throw new NotSupportedException("Db transactions require a relational EF Core provider.");
+
+            if (database.CurrentTransaction is not null || System.Transactions.Transaction.Current is not null ||
+                database.GetEnlistedTransaction() is not null)
+                throw new InvalidOperationException(
+                    "A transaction is already active. Wrap the outer workflow once or use the caller's transaction.");
+
+            await using var transaction = isolationLevel is { } level
+                ? await database.BeginTransactionAsync(level, token)
+                : await database.BeginTransactionAsync(token);
+
+            A result;
+            try
+            {
+                result = await workflow.Run(ctx).RunAsync(env);
+                token.ThrowIfCancellationRequested();
+            }
+            catch (Exception failure)
+            {
+                // A cancelled request must not cancel cleanup.
+                try
+                {
+                    await transaction.RollbackAsync(CancellationToken.None);
+                }
+                catch (Exception rollbackFailure)
+                {
+                    throw new AggregateException("The workflow and its rollback both failed.", failure, rollbackFailure);
+                }
+                throw;
+            }
+
+            // A commit error can leave the outcome unknown. Never replay the workflow here.
+            await transaction.CommitAsync(token);
+            return result;
+        }
+    }
+
     /// <summary>Stop the workflow with an error.</summary>
     public static K<Db<TContext>, A> Fail<A>(Error error) => Lift(IO.fail<A>(error));
 
@@ -155,7 +221,18 @@ public static class DbExtensions
     public static Db<TContext, A> As<TContext, A>(this K<Db<TContext>, A> db)
         where TContext : DbContext => (Db<TContext, A>)db;
 
+    /// <summary>Wrap this workflow in a transaction owned by the outermost operation.</summary>
+    /// <remarks>Use explicit Save calls. An existing transaction is rejected. Rollback does not reset tracked entities.</remarks>
+    public static Db<TContext, A> InTransaction<TContext, A>(
+        this K<Db<TContext>, A> workflow, IsolationLevel? isolationLevel = null)
+        where TContext : DbContext => Db<TContext>.Transaction(workflow, isolationLevel);
+
     /// <summary>Supply the context. The returned IO runs when Run or RunAsync is called.</summary>
     public static IO<A> Run<TContext, A>(this K<Db<TContext>, A> db, TContext context)
         where TContext : DbContext => db.As().RunDb.Run(context).As();
+
+    /// <summary>Lift the workflow into a deferred Eff using the caller's context.</summary>
+    /// <remarks>Apply InTransaction before ToEff to commit before the next effect runs.</remarks>
+    public static Eff<A> ToEff<TContext, A>(this K<Db<TContext>, A> workflow, TContext context)
+        where TContext : DbContext => Db<TContext>.LiftDb<Eff, A>(workflow, context).As();
 }

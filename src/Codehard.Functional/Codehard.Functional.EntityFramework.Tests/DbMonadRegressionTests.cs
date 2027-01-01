@@ -99,6 +99,29 @@ public sealed class DbMonadRegressionTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task LiftDbDefersEachRunAndUsesTheSuppliedContextAndRuntimeToken()
+    {
+        var tokens = new List<CancellationToken>();
+        K<Db<TestDbContext>, int> operation = Database.LiftAsync((ctx, token) =>
+        {
+            Assert.Same(db, ctx);
+            tokens.Add(token);
+            return Task.FromResult(tokens.Count);
+        });
+        K<M, int> Lift<M>() where M : MonadIO<M> => Database.LiftDb<M, int>(operation, db);
+
+        var io = Lift<IO>().As();
+        var eff = Lift<Eff>().As();
+        Assert.Empty(tokens);
+        using var first = EnvIO.New();
+        using var second = EnvIO.New();
+        Assert.Equal(1, await io.RunAsync(first));
+        Assert.Equal(2, await io.RunAsync(second));
+        Assert.Equal(3, (await eff.RunAsync(second)).IfFail(-1));
+        Assert.Equal(new[] { first.Token, second.Token, second.Token }, tokens);
+    }
+
+    [Fact]
     public async Task SaveForwardsTheRuntimeToken()
     {
         using var source = new CancellationTokenSource();
