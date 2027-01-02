@@ -53,9 +53,11 @@ Starting at version 1, the first two calls return the same `ItemAdded(OrderLineI
 | --- | --- |
 | New request on an existing draft | 200 with the new line ID and committed version |
 | Same draft, request ID and payload | 200 with the original line ID and original version, even after edits or removal |
-| Same draft and request ID with different menu, quantity, price or instructions | 409 with no second addition |
+| Same draft and request ID with different menu, quantity, price or instructions | 409 with `RequestIdPayloadMismatch`. Check the original request before retrying. |
 | Empty request ID or invalid new item | 400 with no receipt |
-| Five write attempts lost to concurrent updates and no matching receipt | 409. Retry the same request ID and payload. |
+| Five write attempts lost to concurrent updates and no matching receipt | 409 with `ConcurrencyRetryExhausted`. Retry the same request ID and payload. |
+
+An AddItem conflict carries a JSON error code, for example `{"code":"RequestIdPayloadMismatch"}` with the web defaults. After the final failed write, a committed receipt still takes precedence over retry exhaustion. A matching request gets the original result and a different payload gets `RequestIdPayloadMismatch`.
 
 The command generates one line ID per call. After a version conflict it discards the context, checks for a receipt on a fresh draft and reapplies only `Order.AddItem`. Each successful save commits the root version, line and receipt together. The primary key of `ItemReceipts` is `(DraftId, RequestId)`. The receipt stores the original payload and result for the life of the draft, independently of the line. Only successful commands reserve a key. A replay acknowledges the original operation. Reload before a subsequent full replacement.
 

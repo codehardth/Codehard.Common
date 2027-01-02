@@ -13,6 +13,13 @@ public sealed partial class DraftEditTests
     private ItemAdded Add(AddItemRequest request) =>
         Assert.IsType<Ok<ItemAdded>>(DraftCommands.AddItem(options, DraftId, request, Now).Result).Value!;
 
+    private static void AssertAddConflict(IResult result, string expectedCode)
+    {
+        var conflict = Assert.IsType<Conflict<AddItemError>>(result);
+        Assert.Equal(409, conflict.StatusCode);
+        Assert.Equal(expectedCode, conflict.Value!.Code);
+    }
+
     private int ReceiptCount()
     {
         using var db = new DraftDb(options);
@@ -55,7 +62,8 @@ public sealed partial class DraftEditTests
         var results = await Race(first, second);
         var success = results.OfType<Ok<ItemAdded>>().ToArray();
         Assert.Equal(mismatch ? 1 : 2, success.Length);
-        Assert.Equal(mismatch ? 1 : 0, results.OfType<Conflict>().Count());
+        if (mismatch)
+            AssertAddConflict(Assert.Single(results, r => r is not Ok<ItemAdded>), "RequestIdPayloadMismatch");
         var original = Assert.Single(success.Select(x => x.Value!).Distinct());
         var winner = results[0] is Ok<ItemAdded> ? first : second;
         Assert.Equal(original, Add(winner));
@@ -102,7 +110,8 @@ public sealed partial class DraftEditTests
         Assert.Equal(original, Add(request with { UnitPrice = 10.1234m }));
         foreach (var other in new[] { request with { MenuItemId = A.MenuItemId },
             request with { Quantity = 3 }, request with { UnitPrice = 99m }, request with { Instructions = null } })
-            Assert.IsType<Conflict>(DraftCommands.AddItem(options, DraftId, other, Now.AddDays(1)).Result);
+            AssertAddConflict(DraftCommands.AddItem(options, DraftId, other, Now.AddDays(1)).Result,
+                "RequestIdPayloadMismatch");
 
         Assert.Empty(writes);
         Assert.Equal(2, saves);
@@ -149,20 +158,83 @@ public sealed partial class DraftEditTests
         int attempts = 0;
         var busy = WithBeforeSave(() =>
         {
-            // Another editor wins after each read, before EF opens its save transaction.
-            using var other = new DraftDb(options);
-            other.Set<DraftRow>().Where(x => x.Id == DraftId)
-                .ExecuteUpdate(set => set.SetProperty(x => x.Version, x => x.Version + 1));
+            AdvanceDraftVersion();
             Assert.True(++attempts <= DraftCommands.MaxAttempts);
         });
 
-        Assert.IsType<Conflict>(DraftCommands.AddItem(busy, DraftId, request, Now).Result);
+        AssertAddConflict(DraftCommands.AddItem(busy, DraftId, request, Now).Result,
+            "ConcurrencyRetryExhausted");
         Assert.Equal(DraftCommands.MaxAttempts, attempts);
         Assert.Equal(0, ReceiptCount());
         using var reload = new DraftEdit(options, DraftId);
         Assert.Equal(1 + attempts, reload.OriginalVersion);
         Assert.Equal(new[] { A, B, C }, reload.Original.Lines.ToArray());
         Assert.Equal(2 + attempts, Add(request).Version);
+    }
+
+    [Fact]
+    public void Last_attempt_loser_returns_committed_receipt()
+    {
+        var request = Request();
+        var (result, winner) = LoseLastAttempt(request, request);
+        Assert.Equal(winner, Assert.IsType<Ok<ItemAdded>>(result).Value);
+    }
+
+    [Fact]
+    public void Last_attempt_loser_rejects_mismatched_payload()
+    {
+        var request = Request();
+        var (result, _) = LoseLastAttempt(request, request with { Quantity = 2 });
+        AssertAddConflict(result, "RequestIdPayloadMismatch");
+    }
+
+    [Fact]
+    public void Stale_ReplaceLines_cannot_remove_concurrent_AddItem()
+    {
+        using var stale = new DraftEdit(options, DraftId);
+        var added = Add(Request());
+        var result = DraftCommands.ReplaceLines(stale, stale.OriginalVersion, [A with { Quantity = 5 }, B, C], Now);
+        Assert.Equal(409, Assert.IsType<Conflict>(result.Result).StatusCode);
+
+        using var reload = new DraftEdit(options, DraftId);
+        Assert.Equal(2, reload.OriginalVersion);
+        Assert.Equal(new[] { A, B, C, D with { OrderLineId = added.OrderLineId } }, reload.Original.Lines.ToArray());
+        Assert.Equal(1, ReceiptCount());
+    }
+
+    private void AdvanceDraftVersion()
+    {
+        using var other = new DraftDb(options);
+        Assert.Equal(1, other.Set<DraftRow>().Where(x => x.Id == DraftId)
+            .ExecuteUpdate(set => set.SetProperty(x => x.Version, x => x.Version + 1)));
+    }
+
+    private (IResult Result, ItemAdded Winner) LoseLastAttempt(AddItemRequest request, AddItemRequest competing)
+    {
+        int attempts = 0;
+        ItemAdded? winner = null;
+        var busy = WithBeforeSave(() =>
+        {
+            // The last writer commits after the receipt lookup but before this save starts.
+            Assert.True(++attempts <= DraftCommands.MaxAttempts);
+            if (attempts == DraftCommands.MaxAttempts)
+                winner = Add(competing);
+            else
+                AdvanceDraftVersion();
+        });
+
+        var result = DraftCommands.AddItem(busy, DraftId, request, Now).Result;
+        Assert.Equal(DraftCommands.MaxAttempts, attempts);
+        Assert.NotNull(winner);
+        Assert.Equal(1, ReceiptCount());
+        using var reload = new DraftEdit(options, DraftId);
+        Assert.Equal(1 + attempts, reload.OriginalVersion);
+        Assert.Equal(reload.OriginalVersion, winner.Version);
+        Assert.Equal(winner, reload.FindReceipt(request.RequestId)!.Result);
+        Assert.Equal(4, reload.Original.Lines.Count);
+        var line = reload.Original.Lines.Single(x => x.OrderLineId == winner.OrderLineId);
+        Assert.Equal(competing.Quantity, line.Quantity);
+        return (result, winner);
     }
 
     private async Task<IResult[]> Race(params AddItemRequest[] requests)

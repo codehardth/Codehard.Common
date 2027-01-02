@@ -9,12 +9,18 @@ internal sealed record AddItemRequest(
     Guid RequestId, Guid MenuItemId, int Quantity, decimal UnitPrice, string? Instructions = null);
 internal sealed record ItemAdded(Guid OrderLineId, long Version);
 
+internal sealed record AddItemError(string Code)
+{
+    public static readonly AddItemError RequestIdPayloadMismatch = new("RequestIdPayloadMismatch");
+    public static readonly AddItemError ConcurrencyRetryExhausted = new("ConcurrencyRetryExhausted");
+}
+
 // B2 boundary only. Routing, authentication and real HTTP requests belong to R3.
 internal static class DraftCommands
 {
     internal const int MaxAttempts = 5;
 
-    public static Results<Ok<ItemAdded>, BadRequest, Conflict> AddItem(
+    public static Results<Ok<ItemAdded>, BadRequest, Conflict<AddItemError>> AddItem(
         DbContextOptions<DraftDb> options, Guid draftId, AddItemRequest request, DateTimeOffset now)
     {
         if (request.RequestId == Guid.Empty)
@@ -27,15 +33,17 @@ internal static class DraftCommands
         {
             using var edit = new DraftEdit(options, draftId);
             if (edit.FindReceipt(request.RequestId) is { } receipt)
-                return receipt.Matches(request) ? TypedResults.Ok(receipt.Result) : TypedResults.Conflict();
+                return receipt.Matches(request)
+                    ? TypedResults.Ok(receipt.Result)
+                    : TypedResults.Conflict(AddItemError.RequestIdPayloadMismatch);
 
             // Even after the last race, check for a committed receipt before returning 409.
             if (attempt == MaxAttempts)
-                return TypedResults.Conflict();
+                return TypedResults.Conflict(AddItemError.ConcurrencyRetryExhausted);
 
             try
             {
-                return edit.AddItem(item, request.RequestId, now).Match<Results<Ok<ItemAdded>, BadRequest, Conflict>>(
+                return edit.AddItem(item, request.RequestId, now).Match<Results<Ok<ItemAdded>, BadRequest, Conflict<AddItemError>>>(
                     Succ: added => TypedResults.Ok(added),
                     Fail: _ => TypedResults.BadRequest());
             }
