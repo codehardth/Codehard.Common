@@ -30,4 +30,133 @@ public class ReadFileExtensionTest
         Assert.Equal(ms.Length, result.Length);
         Assert.IsType<byte[]>(result);
     }
+
+    [Fact]
+    public async Task ReadFileAsync_WithKnownLength_ShouldReturnExactContent()
+    {
+        // Arrange
+        var expected = new byte[128 * 1024];
+        new Random(42).NextBytes(expected);
+        using var stream = new MemoryStream(expected);
+        IFormFile formFile = new FormFile(stream, 0, expected.Length, "file", "large.bin");
+
+        // Act
+        var result = await formFile.ReadFileAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(expected, result);
+    }
+
+    [Fact]
+    public async Task ReadFileAsync_WithEmptyFile_ShouldReturnEmptyByteArray()
+    {
+        // Arrange
+        using var stream = new MemoryStream();
+        IFormFile formFile = new FormFile(stream, 0, 0, "file", "empty.bin");
+
+        // Act
+        var result = await formFile.ReadFileAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Empty(result);
+    }
+
+    [Fact]
+    public async Task ReadFileAsync_WhenFormFileIsNull_ShouldThrowArgumentNullException()
+    {
+        // Arrange
+        IFormFile? formFile = null;
+
+        // Act & Assert
+        await Assert.ThrowsAsync<ArgumentNullException>(() => formFile!.ReadFileAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ReadFileAsync_WhenDeclaredLengthExceedsArrayMaxLength_ShouldThrowInvalidOperationException()
+    {
+        // Arrange
+        var formFile = new Mock<IFormFile>();
+        formFile.SetupGet(file => file.Length).Returns((long)Array.MaxLength + 1);
+
+        // Act & Assert
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => formFile.Object.ReadFileAsync(CancellationToken.None));
+        Assert.Contains(nameof(IFormFile.CopyToAsync), exception.Message);
+        Assert.Contains(nameof(IFormFile.OpenReadStream), exception.Message);
+        formFile.Verify(file => file.CopyToAsync(It.IsAny<Stream>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ReadFileAsync_WithMaxFileSize_WhenWithinLimit_ShouldReturnByteArray()
+    {
+        // Arrange
+        var expected = "within limit"u8.ToArray();
+        using var stream = new MemoryStream(expected);
+        IFormFile formFile = new FormFile(stream, 0, expected.Length, "file", "ok.txt");
+
+        // Act
+        var result = await formFile.ReadFileAsync(expected.Length, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(expected, result);
+    }
+
+    [Fact]
+    public async Task ReadFileAsync_WithMaxFileSize_WhenDeclaredLengthExceedsLimit_ShouldThrowBeforeCopy()
+    {
+        // Arrange
+        var formFile = new Mock<IFormFile>();
+        formFile.SetupGet(file => file.Length).Returns(100);
+
+        // Act & Assert
+        var exception = await Assert.ThrowsAsync<BadHttpRequestException>(
+            () => formFile.Object.ReadFileAsync(50, CancellationToken.None));
+        Assert.Equal(StatusCodes.Status413PayloadTooLarge, exception.StatusCode);
+        formFile.Verify(file => file.CopyToAsync(It.IsAny<Stream>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ReadFileAsync_WithMaxFileSize_WhenStreamedBytesExceedLimit_ShouldThrowBadHttpRequestException()
+    {
+        // Arrange
+        var payload = new byte[128];
+        var formFile = new Mock<IFormFile>();
+        formFile.SetupGet(file => file.Length).Returns(0);
+        formFile.Setup(file => file.CopyToAsync(It.IsAny<Stream>(), It.IsAny<CancellationToken>()))
+                .Callback<Stream, CancellationToken>((stream, _) => stream.Write(payload, 0, payload.Length))
+                .Returns(Task.CompletedTask);
+
+        // Act & Assert
+        var exception = await Assert.ThrowsAsync<BadHttpRequestException>(
+            () => formFile.Object.ReadFileAsync(64, CancellationToken.None));
+        Assert.Equal(StatusCodes.Status413PayloadTooLarge, exception.StatusCode);
+    }
+
+    [Fact]
+    public async Task ReadFileAsync_WithMaxFileSize_WhenDeclaredLengthExceedsArrayMaxLength_ShouldThrowInvalidOperationException()
+    {
+        // Arrange
+        var formFile = new Mock<IFormFile>();
+        formFile.SetupGet(file => file.Length).Returns((long)Array.MaxLength + 1);
+
+        // Act & Assert
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => formFile.Object.ReadFileAsync((long)Array.MaxLength + 1024, CancellationToken.None));
+        Assert.Contains(nameof(IFormFile.CopyToAsync), exception.Message);
+        Assert.Contains(nameof(IFormFile.OpenReadStream), exception.Message);
+        formFile.Verify(file => file.CopyToAsync(It.IsAny<Stream>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task ReadFileAsync_WithNonPositiveMaxFileSize_ShouldThrowArgumentOutOfRangeException(long maxFileSize)
+    {
+        // Arrange
+        using var stream = new MemoryStream();
+        IFormFile formFile = new FormFile(stream, 0, 0, "file", "empty.bin");
+
+        // Act & Assert
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => formFile.ReadFileAsync(maxFileSize, CancellationToken.None));
+    }
 }
