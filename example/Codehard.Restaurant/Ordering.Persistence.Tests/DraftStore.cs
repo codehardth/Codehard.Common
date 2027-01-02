@@ -6,11 +6,12 @@ using static LanguageExt.Prelude;
 
 namespace Codehard.Restaurant.Ordering.Persistence.Tests;
 
-// B1 stores drafts only. EF can mutate these rows without touching an Order or OrderLine.
+// Store drafts only. EF can mutate these rows without touching an Order or OrderLine.
 internal sealed class DraftRow
 {
     public Guid Id { get; set; }
-    public string? Note { get; set; }
+    public long Version { get; set; } = 1;
+    public DraftDetails Details { get; set; } = new();
     public Seq<LineRow> Lines { get; set; } = Seq<LineRow>();
     internal ICollection<LineRow> LinesNavigation =>
         new SeqNavigation<LineRow>(() => Lines, value => Lines = value);
@@ -20,10 +21,15 @@ internal sealed class DraftRow
         // Materialize now. A lazy projection could observe subsequent EF mutations.
         OrderLine[] items = Lines.OrderBy(x => x.MenuItemId)
             .Select(x => new OrderLine(x.MenuItemId, x.Quantity, x.UnitPrice)).ToArray();
-        return Order.CreateDraft(Id, [.. items], Optional(Note)).Match(
+        return Order.CreateDraft(Id, [.. items], Optional(Details.Note)).Match(
             Fail: errors => throw new InvalidOperationException(errors.ToString()),
             Succ: order => order);
     }
+}
+
+internal sealed class DraftDetails
+{
+    public string? Note { get; set; }
 }
 
 internal sealed class LineRow
@@ -38,10 +44,23 @@ internal sealed class LineRow
 
 internal sealed class DraftDb(DbContextOptions<DraftDb> options) : DbContext(options)
 {
+    public DraftRow LoadForEdit(Guid id)
+    {
+        // Filtered Include also sets IsLoaded. Only trust this query on a clean tracker.
+        if (ChangeTracker.Entries().Any())
+            throw new InvalidOperationException("A draft edit requires a fresh context.");
+
+        return Set<DraftRow>().AsTracking().AsSingleQuery().IncludeSeq(x => x.Lines)
+            .Single(x => x.Id == id);
+    }
+
     protected override void OnModelCreating(ModelBuilder model)
     {
         var drafts = model.Entity<DraftRow>().ToTable("Drafts");
         drafts.Property(x => x.Id).ValueGeneratedNever();
+        drafts.Property(x => x.Version).IsConcurrencyToken().ValueGeneratedNever();
+        drafts.OwnsOne(x => x.Details, owned => owned.ToTable("DraftDetails"));
+        model.Entity<LineRow>().Property(x => x.UnitPrice).HasPrecision(18, 4);
         drafts.HasManySeq(x => x.Lines).WithOne(x => x.Draft).HasForeignKey(x => x.DraftId)
             .OnDelete(DeleteBehavior.Cascade);
         model.Entity<LineRow>().ToTable("Lines").HasIndex(x => new { x.DraftId, x.MenuItemId }).IsUnique();
@@ -54,6 +73,8 @@ internal sealed class DraftEdit : IDisposable
 {
     private readonly DraftDb db;
     private readonly DraftRow row;
+    private bool consumed;
+    public long OriginalVersion { get; }
     public Order Original { get; }
     internal Seq<LineRow> TrackedLines => row.Lines;
 
@@ -62,7 +83,8 @@ internal sealed class DraftEdit : IDisposable
         db = new DraftDb(options);
         try
         {
-            row = db.Set<DraftRow>().IncludeSeq(x => x.Lines).Single(x => x.Id == id);
+            row = db.LoadForEdit(id);
+            OriginalVersion = row.Version;
             Original = row.Snapshot();
         }
         catch
@@ -72,12 +94,16 @@ internal sealed class DraftEdit : IDisposable
         }
     }
 
-    public int SaveLines(Order revised)
+    public long Save(Order revised, long expectedVersion)
     {
+        if (consumed)
+            throw new InvalidOperationException("Reload before another edit.");
+        if (expectedVersion != OriginalVersion)
+            throw new DbUpdateConcurrencyException("The caller supplied a stale draft version.");
         if (revised.Id != row.Id || revised.Status != OrderStatus.Draft)
             throw new ArgumentException("Expected a draft for the loaded order.", nameof(revised));
 
-        // B1 fixture: one line per menu item. Only the tracked graph supplies database IDs.
+        // Draft fixture: one line per menu item. Only the tracked graph supplies database IDs.
         var ids = row.Lines.ToDictionary(x => x.MenuItemId, x => x.Id);
         var desired = revised.Lines.ToDictionary(x => x.MenuItemId).Values.Select(item => new LineRow
         {
@@ -87,8 +113,23 @@ internal sealed class DraftEdit : IDisposable
             Quantity = item.Quantity,
             UnitPrice = item.UnitPrice
         }).ToArray();
+        // A failed SaveChanges leaves pending entries. Never retry this graph.
+        consumed = true;
         db.Entry(row).Collection(x => x.LinesNavigation).ReplaceChildren(desired);
-        return db.SaveChanges();
+        row.Details.Note = revised.Note.Match(Some: value => value, None: () => (string?)null);
+        if (!db.ChangeTracker.HasChanges())
+        {
+            // With no UPDATE, EF cannot check the token. Re-read just the version.
+            if (!db.Set<DraftRow>().Any(x => x.Id == row.Id && x.Version == expectedVersion))
+                throw new DbUpdateConcurrencyException("The unchanged draft is stale.");
+            return OriginalVersion;
+        }
+
+        // EF keeps the original token for WHERE. The default relational transaction
+        // includes the root, owned details and every line in this single save.
+        row.Version = checked(OriginalVersion + 1);
+        db.SaveChanges();
+        return row.Version;
     }
 
     public void Dispose() => db.Dispose();

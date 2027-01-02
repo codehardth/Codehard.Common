@@ -7,6 +7,7 @@
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../Ordering/Ordering.csproj" />
     <PackageReference Include="Codehard.Functional.EntityFramework" Version="[4.0.0-preview.4]" />
     <PackageReference Include="Codehard.Infrastructure.EntityFramework" Version="[4.0.0-preview.4]" />
@@ -14,5 +15,12 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(RestaurantServers)' == 'true'">
+    <DefineConstants>$(DefineConstants);RESTAURANT_SERVERS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(RestaurantServers)' == 'true'">
+    <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="[10.0.16]" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="[10.0.4]" />
   </ItemGroup>
 </Project>

@@ -20,6 +20,7 @@ dotnet test example/Codehard.Restaurant/Codehard.Restaurant.slnx -c Release
 | R1.1 / DDD-A1 | [Confirmation and validation](Ordering.Tests/ConfirmOrderTests.cs) |
 | R1.2 / DDD-A2 | [Event order, failed composition and coexistence with legacy entities](Ordering.Tests/ReviseAndConfirmTests.cs) |
 | R2.1 / DDD-B1 | [SQL assertions, fresh read, unchanged draft, explicit clear and duplicate keys](Ordering.Persistence.Tests/DraftEditTests.cs) |
+| R2.2 / DDD-B2 | [Aggregate concurrency, rollback, filtered loads, owned notes, foreign keys and HTTP result types](Ordering.Persistence.Tests/DraftEditTests.cs) |
 | RX.1 / DIAG-A/B | [One effect execution with diagnostics disabled, no listener, a working listener and a throwing listener](Ordering.Diagnostics.Tests/ConfirmDiagnosticsTests.cs) |
 
 ## Inspect the SQL
@@ -28,10 +29,28 @@ dotnet test example/Codehard.Restaurant/Codehard.Restaurant.slnx -c Release
 dotnet test example/Codehard.Restaurant/Ordering.Persistence.Tests -c Release --logger "console;verbosity=detailed"
 ```
 
-The SQLite test starts with A, B and C. It keeps A, changes B's quantity to 7, removes C and inserts D. The test checks the SQL parameters by name and reloads the draft through a new context on the same open connection.
+The draft persistence test starts with A, B and C. It keeps A, changes B's quantity to 7, removes C and inserts D. The test checks the SQL parameters by name and reloads the draft through a new context and checks the original version in the root UPDATE. SQLite keeps a shared open connection for the lifetime of each test.
+
+## Concurrent draft edits (R2.2)
+
+A caller supplies the version it read. [DraftEdit](Ordering.Persistence.Tests/DraftStore.cs) loads a fresh, complete tracked graph and exposes a detached order and its original version. A different caller version fails before reconciliation. A change to any line or the owned note increments the root token once. EF checks the old token and commits all writes in one SaveChanges transaction. A no-op rechecks the token without writing. Dispose the edit after a save attempt, reload on conflict and ask the caller to resolve it.
+
+[DraftCommands](Ordering.Persistence.Tests/DraftCommands.cs) illustrates typed ASP.NET Core results for a line replacement. It maps a domain rejection or duplicate menu item to 400, either concurrency conflict to 409 and success to 200 with the version. The tests call this adapter directly. No web host is started.
+
+All writers must follow the same version protocol. Direct SQL or bulk updates that bypass the root are outside this guarantee. Prices in this fixture fit decimal(18,4). Use only disposable test databases. EnsureCreated initializes the schema and each test seeds a new order. The server runs leave those rows in place.
+
+### PostgreSQL 16 and SQL Server 2022
+
+The Restaurant workflow runs one job per server. To reproduce, set RESTAURANT_PROVIDER to PostgreSQL or SqlServer and RESTAURANT_CONNECTION to a connection string for an empty, isolated test database. Run the following command from the repository root. Missing or unsupported configuration for a requested server fails the test.
+
+```sh
+dotnet test example/Codehard.Restaurant/Ordering.Persistence.Tests -c Release -p:RestaurantServers=true --logger "console;verbosity=detailed"
+```
+
+Unset both environment variables for the default SQLite run.
 
 ## Boundaries
 
-The SQLite adapter does not store line positions. `Snapshot()` sorts lines by `MenuItemId`, so reordering alone raises `OrderLinesRevised` in memory but writes no rows and the new order is lost on reload.
+The draft adapter does not store line positions. `Snapshot()` sorts lines by `MenuItemId`, so reordering alone raises `OrderLinesRevised` in memory but writes no rows and the new order is lost on reload.
 
-The command tests use in-memory staging. The SQLite adapter is a separate draft-only experiment. It does not persist confirmation events or protect against concurrent writers. Aggregate version checks, additional providers, HTTP and a transactional outbox are follow-up work. The diagnostics probe is local to the example. No production package API is added.
+The command tests use in-memory staging. The persistence experiment covers drafts only. Persisting confirmation events, end-to-end HTTP tests and a transactional outbox are follow-up work. The diagnostics probe is local to the example. No production package API is added.
