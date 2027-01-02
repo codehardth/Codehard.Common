@@ -183,6 +183,85 @@ public sealed class DraftEditTests : IDisposable
         Assert.Equal(new[] { changed, B, C }, reload.Original.Lines.ToArray());
     }
 
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(8, false)]
+    [InlineData(8, true)]
+    public void Two_writers_adding_the_same_menu_item_return_one_success_and_one_conflict(
+        int secondQuantity, bool multipleInserts)
+    {
+        // Both edits read version 1 before either commits. No timing assumptions.
+        using var first = new DraftEdit(options, DraftId);
+        using var second = new DraftEdit(options, DraftId);
+        Seq<OrderLine> winner = multipleInserts ? [A, B, C, D, Item(5), Item(6)] : [A, B, C, D];
+        var duplicate = D with { Quantity = secondQuantity };
+        Seq<OrderLine> loser = multipleInserts
+            ? [A with { Quantity = 7 }, duplicate, Item(5), Item(7)]
+            : [A, B, C, duplicate];
+
+        var saved = DraftCommands.ReplaceLines(first, 1, winner, Now);
+        Assert.Equal(2, Assert.IsType<Ok<long>>(saved.Result).Value);
+        var result = DraftCommands.ReplaceLines(second, 1, loser, Now);
+        Assert.Equal(409, Assert.IsType<Conflict>(result.Result).StatusCode);
+        Assert.Equal(2, saves);
+        using var reload = new DraftEdit(options, DraftId);
+        Assert.Equal(2, reload.OriginalVersion);
+        Assert.Equal(winner.ToArray(), reload.Original.Lines.ToArray());
+    }
+
+    [Fact]
+    public void Unique_violation_with_unchanged_version_remains_a_database_error()
+    {
+        using var edit = new DraftEdit(options, DraftId);
+        // Simulate a writer that bypasses the root token. A duplicate alone cannot prove staleness.
+        using (var other = new DraftDb(options))
+        {
+            other.Add(new LineRow { DraftId = DraftId, MenuItemId = D.MenuItemId,
+                Quantity = D.Quantity, UnitPrice = D.UnitPrice });
+            other.SaveChanges();
+        }
+
+        Assert.Throws<DbUpdateException>(() =>
+            DraftCommands.ReplaceLines(edit, 1, [A, B, C, D with { Quantity = 9 }], Now));
+        using var reload = new DraftEdit(options, DraftId);
+        Assert.Equal(1, reload.OriginalVersion);
+        Assert.Equal(new[] { A, B, C, D }, reload.Original.Lines.ToArray());
+    }
+
+    [Theory]
+    [InlineData("10.12345")]
+    [InlineData("0.00001")]
+    [InlineData("100000000000000")]
+    public void Invalid_price_rejects_the_whole_replacement_before_writing(string text)
+    {
+        using var edit = new DraftEdit(options, DraftId);
+        var price = decimal.Parse(text, System.Globalization.CultureInfo.InvariantCulture);
+        var result = DraftCommands.ReplaceLines(edit, 1, [A with { Quantity = 5 }, D with { UnitPrice = price }], Now);
+        Assert.Equal(400, Assert.IsType<BadRequest>(result.Result).StatusCode);
+        Assert.Equal(0, saves);
+        Assert.Empty(writes);
+        using var reload = new DraftEdit(options, DraftId);
+        Assert.Equal(1, reload.OriginalVersion);
+        Assert.Equal(new[] { A, B, C }, reload.Original.Lines.ToArray());
+    }
+
+    [Fact]
+    public void Exact_prices_round_trip_and_replay_does_not_increment_the_version()
+    {
+        Seq<OrderLine> lines = [A with { UnitPrice = 0m }, B with { UnitPrice = 10.12340m },
+            C with { UnitPrice = 99_999_999_999_999.9999m }, D with { UnitPrice = 0.0001m }];
+        using var first = new DraftEdit(options, DraftId);
+        var saved = DraftCommands.ReplaceLines(first, 1, lines, Now);
+        Assert.Equal(2, Assert.IsType<Ok<long>>(saved.Result).Value);
+        writes.Clear();
+        using var replay = new DraftEdit(options, DraftId);
+        Assert.Equal(lines.ToArray(), replay.Original.Lines.ToArray());
+        var unchanged = DraftCommands.ReplaceLines(replay, 2, lines, Now);
+        Assert.Equal(2, Assert.IsType<Ok<long>>(unchanged.Result).Value);
+        Assert.Equal(1, saves);
+        Assert.Empty(writes);
+    }
+
     private void AssertVersionSql(int oldVersion)
     {
         var root = Assert.Single(writes, w => w.Sql.StartsWith("UPDATE \"Drafts\""));

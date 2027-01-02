@@ -44,6 +44,8 @@ internal sealed class LineRow
 
 internal sealed class DraftDb(DbContextOptions<DraftDb> options) : DbContext(options)
 {
+    private const string MenuItemIndex = "IX_Lines_DraftId_MenuItemId";
+
     public DraftRow LoadForEdit(Guid id)
     {
         // Filtered Include also sets IsLoaded. Only trust this query on a clean tracker.
@@ -63,14 +65,29 @@ internal sealed class DraftDb(DbContextOptions<DraftDb> options) : DbContext(opt
         model.Entity<LineRow>().Property(x => x.UnitPrice).HasPrecision(18, 4);
         drafts.HasManySeq(x => x.Lines).WithOne(x => x.Draft).HasForeignKey(x => x.DraftId)
             .OnDelete(DeleteBehavior.Cascade);
-        model.Entity<LineRow>().ToTable("Lines").HasIndex(x => new { x.DraftId, x.MenuItemId }).IsUnique();
+        model.Entity<LineRow>().ToTable("Lines").HasIndex(x => new { x.DraftId, x.MenuItemId })
+            .IsUnique().HasDatabaseName(MenuItemIndex);
     }
+
+    // A server batch may report the duplicate INSERT before EF observes the failed root UPDATE.
+    // SQLite executes these statements separately and EF detects the stale root directly.
+    public static bool IsMenuItemCollision(DbUpdateException error) => error.InnerException switch
+    {
+#if RESTAURANT_SERVERS
+        Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation,
+            TableName: "Lines", ConstraintName: MenuItemIndex } => true,
+        Microsoft.Data.SqlClient.SqlException sql => sql.Errors.Cast<Microsoft.Data.SqlClient.SqlError>()
+            .Any(e => e.Number == 2601 && e.Message.Contains($"'{MenuItemIndex}'", StringComparison.Ordinal)),
+#endif
+        _ => false
+    };
 }
 
 // Own the unfiltered load in a fresh context. Do not accept caller-provided tracked graphs:
 // a filtered Include can mark an incomplete collection as loaded.
 internal sealed class DraftEdit : IDisposable
 {
+    private readonly DbContextOptions<DraftDb> options;
     private readonly DraftDb db;
     private readonly DraftRow row;
     private bool consumed;
@@ -80,6 +97,7 @@ internal sealed class DraftEdit : IDisposable
 
     public DraftEdit(DbContextOptions<DraftDb> options, Guid id)
     {
+        this.options = options;
         db = new DraftDb(options);
         try
         {
@@ -128,7 +146,19 @@ internal sealed class DraftEdit : IDisposable
         // EF keeps the original token for WHERE. The default relational transaction
         // includes the root, owned details and every line in this single save.
         row.Version = checked(OriginalVersion + 1);
-        db.SaveChanges();
+        try
+        {
+            db.SaveChanges();
+        }
+        catch (DbUpdateException error) when (DraftDb.IsMenuItemCollision(error))
+        {
+            // SaveChanges has rolled back. Verify the token independently of the failed graph.
+            using var check = new DraftDb(options);
+            if (check.Set<DraftRow>().Any(x => x.Id == row.Id && x.Version == expectedVersion))
+                throw;
+
+            throw new DbUpdateConcurrencyException("The draft changed while adding a menu item.", error);
+        }
         return row.Version;
     }
 

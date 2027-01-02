@@ -143,6 +143,18 @@ public sealed class ConfirmOrderTests
     }
 
     [Fact]
+    public void Draft_and_revision_reject_lossy_prices_with_indexed_errors()
+    {
+        var lines = Seq(Rice with { UnitPrice = 10.12345m }, Rice, Rice with { UnitPrice = 100_000_000_000_000m });
+        var errors = new[] { "lines[0].unitPrice.invalid", "lines[2].unitPrice.invalid" };
+        Assert.Equal(errors, DraftErrors(Id, lines));
+
+        var rejection = Rejection(Draft(Rice).ReviseLines(lines, Now));
+        Assert.Equal(1003, rejection.Code);
+        Assert.Equal(string.Join(", ", errors), rejection.Message);
+    }
+
+    [Fact]
     public void CreateDraft_preserves_valid_lines_in_input_order_including_zero_prices()
     {
         var free = Rice with { MenuItemId = Guid.Parse("1d8a2881-bc53-4562-b4ba-53408175b252"), UnitPrice = 0m };

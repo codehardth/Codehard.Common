@@ -54,9 +54,13 @@ internal sealed record Order : IAggregateRoot
         return (
             Ensure(line.MenuItemId != Guid.Empty, $"{path}.menuItemId.required"),
             Ensure(line.Quantity > 0, $"{path}.quantity.invalid"),
-            Ensure(line.UnitPrice >= 0, $"{path}.unitPrice.invalid")
+            Ensure(IsValidUnitPrice(line.UnitPrice), $"{path}.unitPrice.invalid")
         ).Apply((_, _, _) => line).As();
     }
+
+    // Price snapshots must round-trip exactly. Trailing zeroes do not change the value.
+    private static bool IsValidUnitPrice(decimal price) =>
+        price is >= 0m and <= 99_999_999_999_999.9999m && decimal.Round(price, 4) == price;
 
     private static Validation<Seq<string>, Unit> Ensure(bool condition, string error) =>
         condition
