@@ -10,7 +10,7 @@ public sealed class ReviseAndConfirmTests
 {
     private static readonly Guid Id = Guid.Parse("abf07911-288c-4b1f-83d9-b2482da93660");
     private static readonly DateTimeOffset Now = new(2027, 1, 2, 12, 0, 0, TimeSpan.FromHours(7));
-    private static readonly OrderLine Rice = new(Guid.Parse("34fab99a-6b46-4d26-9676-3d348dae8dc6"), 1, 80m);
+    private static readonly OrderLine Rice = new(Guid.NewGuid(), Guid.Parse("34fab99a-6b46-4d26-9676-3d348dae8dc6"), 1, 80m);
     private static readonly OrderLine Extra = Rice with { Quantity = 2 };
 
     private static Order Draft() =>
@@ -73,7 +73,7 @@ public sealed class ReviseAndConfirmTests
     {
         var draft = Draft();
         var batches = new List<DomainChange<Order>>();
-        var invalid = Seq(Rice with { Quantity = 0 }, Rice with { UnitPrice = -1m });
+        var invalid = Seq(Rice with { Quantity = 0 }, Rice with { OrderLineId = Guid.NewGuid(), UnitPrice = -1m });
 
         var error = Rejection(ReviseAndConfirm.Handle(draft, invalid, Now, Now, batches.Add));
 

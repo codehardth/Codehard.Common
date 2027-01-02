@@ -19,8 +19,8 @@ internal sealed class DraftRow
     public Order Snapshot()
     {
         // Materialize now. A lazy projection could observe subsequent EF mutations.
-        OrderLine[] items = Lines.OrderBy(x => x.MenuItemId)
-            .Select(x => new OrderLine(x.MenuItemId, x.Quantity, x.UnitPrice)).ToArray();
+        OrderLine[] items = Lines.OrderBy(x => x.MenuItemId).ThenBy(x => x.OrderLineId)
+            .Select(x => new OrderLine(x.OrderLineId, x.MenuItemId, x.Quantity, x.UnitPrice, x.Instructions)).ToArray();
         return Order.CreateDraft(Id, [.. items], Optional(Details.Note)).Match(
             Fail: errors => throw new InvalidOperationException(errors.ToString()),
             Succ: order => order);
@@ -37,14 +37,27 @@ internal sealed class LineRow
     public int Id { get; set; }
     public Guid DraftId { get; set; }
     public DraftRow Draft { get; set; } = null!;
+    public Guid OrderLineId { get; set; }
+    public string? Instructions { get; set; }
     public Guid MenuItemId { get; set; }
     public int Quantity { get; set; }
     public decimal UnitPrice { get; set; }
 }
 
+internal sealed record AddItemReceipt(
+    Guid DraftId, Guid RequestId, Guid OrderLineId, Guid MenuItemId,
+    int Quantity, decimal UnitPrice, string? Instructions, long Version)
+{
+    public ItemAdded Result => new(OrderLineId, Version);
+
+    public bool Matches(AddItemRequest request) =>
+        request == new AddItemRequest(RequestId, MenuItemId, Quantity, UnitPrice, Instructions);
+}
+
 internal sealed class DraftDb(DbContextOptions<DraftDb> options) : DbContext(options)
 {
-    private const string MenuItemIndex = "IX_Lines_DraftId_MenuItemId";
+    private const string LineIndex = "IX_Lines_DraftId_OrderLineId";
+    private const string ReceiptKey = "PK_ItemReceipts";
 
     public DraftRow LoadForEdit(Guid id)
     {
@@ -65,19 +78,29 @@ internal sealed class DraftDb(DbContextOptions<DraftDb> options) : DbContext(opt
         model.Entity<LineRow>().Property(x => x.UnitPrice).HasPrecision(18, 4);
         drafts.HasManySeq(x => x.Lines).WithOne(x => x.Draft).HasForeignKey(x => x.DraftId)
             .OnDelete(DeleteBehavior.Cascade);
-        model.Entity<LineRow>().ToTable("Lines").HasIndex(x => new { x.DraftId, x.MenuItemId })
-            .IsUnique().HasDatabaseName(MenuItemIndex);
+        model.Entity<LineRow>().ToTable("Lines").HasIndex(x => new { x.DraftId, x.OrderLineId })
+            .IsUnique().HasDatabaseName(LineIndex);
+
+        // Bind the receipt to the draft, so removing a line never forgets a successful request.
+        var receipts = model.Entity<AddItemReceipt>().ToTable("ItemReceipts");
+        receipts.HasKey(x => new { x.DraftId, x.RequestId }).HasName(ReceiptKey);
+        receipts.Property(x => x.UnitPrice).HasPrecision(18, 4);
+        receipts.HasOne<DraftRow>().WithMany().HasForeignKey(x => x.DraftId);
     }
 
-    // A server batch may report the duplicate INSERT before EF observes the failed root UPDATE.
-    // SQLite executes these statements separately and EF detects the stale root directly.
-    public static bool IsMenuItemCollision(DbUpdateException error) => error.InnerException switch
+    // A batch may report a duplicate line or receipt before EF sees the failed root UPDATE.
+    public static bool IsDraftCollision(DbUpdateException error) => error.InnerException switch
     {
+        Microsoft.Data.Sqlite.SqliteException { SqliteExtendedErrorCode: 1555 } sqlite =>
+            sqlite.Message.Contains("ItemReceipts.DraftId, ItemReceipts.RequestId", StringComparison.Ordinal),
 #if RESTAURANT_SERVERS
         Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation,
-            TableName: "Lines", ConstraintName: MenuItemIndex } => true,
+            TableName: "ItemReceipts", ConstraintName: ReceiptKey } => true,
+        Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation,
+            TableName: "Lines", ConstraintName: LineIndex } => true,
         Microsoft.Data.SqlClient.SqlException sql => sql.Errors.Cast<Microsoft.Data.SqlClient.SqlError>()
-            .Any(e => e.Number == 2601 && e.Message.Contains($"'{MenuItemIndex}'", StringComparison.Ordinal)),
+            .Any(e => e.Number == 2601 && e.Message.Contains($"'{LineIndex}'", StringComparison.Ordinal)
+                   || e.Number == 2627 && e.Message.Contains($"'{ReceiptKey}'", StringComparison.Ordinal)),
 #endif
         _ => false
     };
@@ -112,7 +135,21 @@ internal sealed class DraftEdit : IDisposable
         }
     }
 
-    public long Save(Order revised, long expectedVersion)
+    public AddItemReceipt? FindReceipt(Guid requestId) =>
+        db.Set<AddItemReceipt>().AsNoTracking().SingleOrDefault(x => x.DraftId == row.Id && x.RequestId == requestId);
+
+    public Fin<ItemAdded> AddItem(OrderLine item, Guid requestId, DateTimeOffset now) =>
+        Original.AddItem(item, now).Map(change =>
+        {
+            var receipt = new AddItemReceipt(row.Id, requestId, item.OrderLineId, item.MenuItemId,
+                item.Quantity, item.UnitPrice, item.Instructions, checked(OriginalVersion + 1));
+            Save(change.State, OriginalVersion, receipt);
+            return receipt.Result;
+        });
+
+    public long Save(Order revised, long expectedVersion) => Save(revised, expectedVersion, null);
+
+    private long Save(Order revised, long expectedVersion, AddItemReceipt? receipt)
     {
         if (consumed)
             throw new InvalidOperationException("Reload before another edit.");
@@ -121,11 +158,13 @@ internal sealed class DraftEdit : IDisposable
         if (revised.Id != row.Id || revised.Status != OrderStatus.Draft)
             throw new ArgumentException("Expected a draft for the loaded order.", nameof(revised));
 
-        // Draft fixture: one line per menu item. Only the tracked graph supplies database IDs.
-        var ids = row.Lines.ToDictionary(x => x.MenuItemId, x => x.Id);
-        var desired = revised.Lines.ToDictionary(x => x.MenuItemId).Values.Select(item => new LineRow
+        // Only the tracked graph supplies database IDs. Several lines may share one menu item.
+        var ids = row.Lines.ToDictionary(x => x.OrderLineId, x => x.Id);
+        var desired = revised.Lines.Select(item => new LineRow
         {
-            Id = ids.GetValueOrDefault(item.MenuItemId),
+            Id = ids.GetValueOrDefault(item.OrderLineId),
+            OrderLineId = item.OrderLineId,
+            Instructions = item.Instructions,
             DraftId = row.Id,
             MenuItemId = item.MenuItemId,
             Quantity = item.Quantity,
@@ -143,6 +182,9 @@ internal sealed class DraftEdit : IDisposable
             return OriginalVersion;
         }
 
+        if (receipt is not null)
+            db.Add(receipt);
+
         // EF keeps the original token for WHERE. The default relational transaction
         // includes the root, owned details and every line in this single save.
         row.Version = checked(OriginalVersion + 1);
@@ -150,14 +192,14 @@ internal sealed class DraftEdit : IDisposable
         {
             db.SaveChanges();
         }
-        catch (DbUpdateException error) when (DraftDb.IsMenuItemCollision(error))
+        catch (DbUpdateException error) when (DraftDb.IsDraftCollision(error))
         {
             // SaveChanges has rolled back. Verify the token independently of the failed graph.
             using var check = new DraftDb(options);
             if (check.Set<DraftRow>().Any(x => x.Id == row.Id && x.Version == expectedVersion))
                 throw;
 
-            throw new DbUpdateConcurrencyException("The draft changed while adding a menu item.", error);
+            throw new DbUpdateConcurrencyException("The draft changed during an insert.", error);
         }
         return row.Version;
     }

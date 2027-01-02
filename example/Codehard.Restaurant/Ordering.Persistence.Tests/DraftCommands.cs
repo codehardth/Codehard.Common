@@ -5,18 +5,54 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Codehard.Restaurant.Ordering.Persistence.Tests;
 
+internal sealed record AddItemRequest(
+    Guid RequestId, Guid MenuItemId, int Quantity, decimal UnitPrice, string? Instructions = null);
+internal sealed record ItemAdded(Guid OrderLineId, long Version);
+
 // B2 boundary only. Routing, authentication and real HTTP requests belong to R3.
 internal static class DraftCommands
 {
+    internal const int MaxAttempts = 5;
+
+    public static Results<Ok<ItemAdded>, BadRequest, Conflict> AddItem(
+        DbContextOptions<DraftDb> options, Guid draftId, AddItemRequest request, DateTimeOffset now)
+    {
+        if (request.RequestId == Guid.Empty)
+            return TypedResults.BadRequest();
+
+        // One line per intent. A retry rebases the same line on the latest draft.
+        var item = new OrderLine(Guid.NewGuid(), request.MenuItemId, request.Quantity,
+            request.UnitPrice, request.Instructions);
+        for (var attempt = 0; ; attempt++)
+        {
+            using var edit = new DraftEdit(options, draftId);
+            if (edit.FindReceipt(request.RequestId) is { } receipt)
+                return receipt.Matches(request) ? TypedResults.Ok(receipt.Result) : TypedResults.Conflict();
+
+            // Even after the last race, check for a committed receipt before returning 409.
+            if (attempt == MaxAttempts)
+                return TypedResults.Conflict();
+
+            try
+            {
+                return edit.AddItem(item, request.RequestId, now).Match<Results<Ok<ItemAdded>, BadRequest, Conflict>>(
+                    Succ: added => TypedResults.Ok(added),
+                    Fail: _ => TypedResults.BadRequest());
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                // Dispose the failed context. Never retry a replacement or an unrelated database error.
+            }
+        }
+    }
+
     public static Results<Ok<long>, BadRequest, Conflict> ReplaceLines(
         DraftEdit edit, long expectedVersion, Seq<OrderLine> lines, DateTimeOffset now)
     {
         try
         {
             return edit.Original.ReviseLines(lines, now).Match<Results<Ok<long>, BadRequest, Conflict>>(
-                Succ: change => lines.DistinctBy(x => x.MenuItemId).Count() != lines.Count
-                    ? TypedResults.BadRequest()
-                    : TypedResults.Ok(edit.Save(change.State, expectedVersion)),
+                Succ: change => TypedResults.Ok(edit.Save(change.State, expectedVersion)),
                 Fail: _ => TypedResults.BadRequest());
         }
         catch (DbUpdateConcurrencyException)

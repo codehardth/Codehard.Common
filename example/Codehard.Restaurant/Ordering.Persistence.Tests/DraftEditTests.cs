@@ -11,14 +11,16 @@ using Xunit.Abstractions;
 
 namespace Codehard.Restaurant.Ordering.Persistence.Tests;
 
-public sealed class DraftEditTests : IDisposable
+public sealed partial class DraftEditTests : IDisposable
 {
     private readonly Guid DraftId = Guid.NewGuid();
     private static readonly DateTimeOffset Now = new(2027, 1, 2, 12, 0, 0, TimeSpan.FromHours(7));
     private static readonly OrderLine A = Item(1), B = Item(2), C = Item(3), D = Item(4);
-    private static OrderLine Item(int index) => new(new Guid(index, 0, 0, new byte[8]), 1, index * 10m);
+    private static OrderLine Item(int index) =>
+        new(new Guid(index, 1, 0, new byte[8]), new Guid(index, 0, 0, new byte[8]), 1, index * 10m);
 
-    private readonly SqliteConnection? connection;
+    private readonly DirectoryInfo? sqliteDirectory;
+    private readonly DbContextOptions<DraftDb> concurrentOptions;
     private readonly DbContextOptions<DraftDb> options;
     private readonly List<(string Sql, Dictionary<string, object?> Values)> writes = [];
 
@@ -32,9 +34,12 @@ public sealed class DraftEditTests : IDisposable
         switch (provider)
         {
             case "SQLite":
-                connection = new SqliteConnection("Data Source=:memory:");
-                connection.Open();
-                builder.UseSqlite(connection);
+                // Independent connections are required for simultaneous writers.
+                sqliteDirectory = Directory.CreateTempSubdirectory();
+                builder.UseSqlite(new SqliteConnectionStringBuilder
+                {
+                    DataSource = Path.Combine(sqliteDirectory.FullName, "draft.db"), Pooling = false
+                }.ToString());
                 break;
 #if RESTAURANT_SERVERS
             case "PostgreSQL":
@@ -48,6 +53,8 @@ public sealed class DraftEditTests : IDisposable
                 throw new InvalidOperationException("Unknown provider or missing -p:RestaurantServers=true.");
         }
 
+        // Parallel commands do not share the sequential SQL recorder.
+        concurrentOptions = builder.Options;
         var seeding = true;
         options = builder
             .LogTo((id, _) => id == RelationalEventId.CommandExecuted || id == CoreEventId.SaveChangesStarting, data =>
@@ -74,7 +81,7 @@ public sealed class DraftEditTests : IDisposable
         {
             Id = DraftId, Details = new() { Note = "no onions" },
             Lines = [.. new[] { A, B, C }.Select(x => new LineRow
-                { MenuItemId = x.MenuItemId, Quantity = x.Quantity, UnitPrice = x.UnitPrice })]
+                { OrderLineId = x.OrderLineId, MenuItemId = x.MenuItemId, Quantity = x.Quantity, UnitPrice = x.UnitPrice })]
         });
         seed.SaveChanges();
         seeding = false;
@@ -104,7 +111,7 @@ public sealed class DraftEditTests : IDisposable
         using var edit = new DraftEdit(options, DraftId);
         var original = edit.Original;
         var revised = Revise(original, [A, updatedB, D]);
-        var before = edit.TrackedLines.ToDictionary(x => x.MenuItemId, x => x.Id);
+        var before = edit.TrackedLines.ToDictionary(x => x.OrderLineId, x => x.Id);
         Assert.Equal(2, edit.Save(revised, 1));
 
         Assert.Equal(4, writes.Count);
@@ -112,14 +119,14 @@ public sealed class DraftEditTests : IDisposable
         var update = Assert.Single(writes, w => w.Sql.StartsWith("UPDATE \"Lines\""));
         Assert.Contains("SET \"Quantity\" =", update.Sql);
         Assert.Contains("WHERE \"Id\" =", update.Sql);
-        Assert.Equal(before[B.MenuItemId], BoundValue(update, "Id"));
+        Assert.Equal(before[B.OrderLineId], BoundValue(update, "Id"));
         Assert.Equal(updatedB.Quantity, BoundValue(update, "Quantity"));
         var delete = Assert.Single(writes, w => w.Sql.StartsWith("DELETE FROM \"Lines\""));
-        Assert.Equal(before[C.MenuItemId], BoundValue(delete, "Id"));
+        Assert.Equal(before[C.OrderLineId], BoundValue(delete, "Id"));
         var insert = Assert.Single(writes, w => w.Sql.StartsWith("INSERT INTO \"Lines\""));
-        Assert.Contains(D.MenuItemId, insert.Values.Values);
+        Assert.Contains(D.OrderLineId, insert.Values.Values);
 
-        var added = edit.TrackedLines.Single(x => x.MenuItemId == D.MenuItemId);
+        var added = edit.TrackedLines.Single(x => x.OrderLineId == D.OrderLineId);
         Assert.True(added.Id > 0);
         Assert.Equal(DraftId, added.Draft.Id);
         Assert.Equal(new[] { A, B, C }, original.Lines.ToArray());
@@ -128,8 +135,8 @@ public sealed class DraftEditTests : IDisposable
         using var reload = new DraftEdit(options, DraftId);
         Assert.Equal(new[] { A, updatedB, D }, reload.Original.Lines.ToArray());
         Assert.Equal(original.Note, reload.Original.Note);
-        Assert.Equal(before[A.MenuItemId], reload.TrackedLines.Single(x => x.MenuItemId == A.MenuItemId).Id);
-        Assert.Equal(added.Id, reload.TrackedLines.Single(x => x.MenuItemId == D.MenuItemId).Id);
+        Assert.Equal(before[A.OrderLineId], reload.TrackedLines.Single(x => x.OrderLineId == A.OrderLineId).Id);
+        Assert.Equal(added.Id, reload.TrackedLines.Single(x => x.OrderLineId == D.OrderLineId).Id);
     }
 
     [Fact]
@@ -152,11 +159,11 @@ public sealed class DraftEditTests : IDisposable
     }
 
     [Fact]
-    public void Duplicate_menu_key_is_rejected_before_reconciliation()
+    public void Duplicate_line_id_is_rejected_before_reconciliation()
     {
         using var edit = new DraftEdit(options, DraftId);
-        var duplicate = Revise(edit.Original, [A, A]);
-        Assert.Throws<ArgumentException>(() => edit.Save(duplicate, 1));
+        var result = DraftCommands.ReplaceLines(edit, 1, [A, B with { OrderLineId = A.OrderLineId }], Now);
+        Assert.IsType<BadRequest>(result.Result);
         Assert.Empty(writes);
         Assert.Equal(3, edit.TrackedLines.Count);
         Assert.Equal(1, edit.Save(edit.Original, 1));
@@ -187,7 +194,7 @@ public sealed class DraftEditTests : IDisposable
     [InlineData(1, false)]
     [InlineData(8, false)]
     [InlineData(8, true)]
-    public void Two_writers_adding_the_same_menu_item_return_one_success_and_one_conflict(
+    public void Two_replacements_inserting_the_same_line_id_return_one_success_and_one_conflict(
         int secondQuantity, bool multipleInserts)
     {
         // Both edits read version 1 before either commits. No timing assumptions.
@@ -216,7 +223,7 @@ public sealed class DraftEditTests : IDisposable
         // Simulate a writer that bypasses the root token. A duplicate alone cannot prove staleness.
         using (var other = new DraftDb(options))
         {
-            other.Add(new LineRow { DraftId = DraftId, MenuItemId = D.MenuItemId,
+            other.Add(new LineRow { DraftId = DraftId, OrderLineId = D.OrderLineId, MenuItemId = D.MenuItemId,
                 Quantity = D.Quantity, UnitPrice = D.UnitPrice });
             other.SaveChanges();
         }
@@ -331,7 +338,7 @@ public sealed class DraftEditTests : IDisposable
         var original = row.Snapshot();
         var desired = row.Lines.Select(x => new LineRow
         {
-            Id = x.Id, DraftId = DraftId, MenuItemId = x.MenuItemId,
+            Id = x.Id, DraftId = DraftId, OrderLineId = x.OrderLineId, MenuItemId = x.MenuItemId,
             Quantity = 9, UnitPrice = x.UnitPrice
         }).ToArray();
         desired[^1].DraftId = Guid.NewGuid();
@@ -375,5 +382,5 @@ public sealed class DraftEditTests : IDisposable
         Assert.Equal(1, saves);
     }
 
-    public void Dispose() => connection?.Dispose();
+    public void Dispose() => sqliteDirectory?.Delete(recursive: true);
 }
