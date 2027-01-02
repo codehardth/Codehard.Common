@@ -10,7 +10,7 @@ public sealed class ConfirmOrderTests
 {
     private static readonly Guid Id = Guid.Parse("15953377-33bb-45ab-855e-77a8662b9ed9");
     private static readonly DateTimeOffset Now = new(2027, 1, 1, 12, 0, 0, TimeSpan.FromHours(7));
-    private static readonly OrderLine Rice = new(Guid.Parse("34fab99a-6b46-4d26-9676-3d348dae8dc6"), 2, 80m);
+    private static readonly OrderLine Rice = new(Guid.NewGuid(), Guid.Parse("34fab99a-6b46-4d26-9676-3d348dae8dc6"), 2, 80m);
 
     private static Order Draft(params OrderLine[] lines) =>
         Order.CreateDraft(Id, Seq<OrderLine>((IEnumerable<OrderLine>)lines), Some("ไม่ใส่ผัก")).Match(
@@ -21,6 +21,32 @@ public sealed class ConfirmOrderTests
 
     private static Error Rejection<T>(Fin<T> result) =>
         result.Match(_ => throw new InvalidOperationException("Expected rejection."), error => error);
+
+    [Fact]
+    public void AddItem_keeps_separate_lines_and_preserves_the_original_draft()
+    {
+        var draft = Draft(Rice);
+        var extra = Rice with { OrderLineId = Guid.NewGuid(), Instructions = "ไม่ใส่ไข่" };
+        var added = Success(draft.AddItem(extra, Now));
+
+        Assert.Equal(new[] { Rice, extra }, added.State.Lines.ToArray());
+        Assert.Equal(draft.Note, added.State.Note);
+        Assert.Equal(Rice, Assert.Single(draft.Lines));
+        Assert.Equal(new OrderLinesRevised(Id, Now), Assert.Single(added.Events));
+        var confirmed = Success(added.State.Confirm(Now)).State;
+        Assert.Equal(1002, Rejection(confirmed.AddItem(extra, Now)).Code);
+    }
+
+    [Fact]
+    public void AddItem_requires_a_nonempty_unused_line_id()
+    {
+        var draft = Draft(Rice);
+        Assert.Equal("lines[1].orderLineId.required",
+            Rejection(draft.AddItem(Rice with { OrderLineId = Guid.Empty }, Now)).Message);
+        Assert.Equal("lines.orderLineId.duplicate",
+            Rejection(draft.AddItem(Rice with { MenuItemId = Guid.NewGuid() }, Now)).Message);
+        Assert.Equal(Rice, Assert.Single(draft.Lines));
+    }
 
     [Fact]
     public void Confirm_returns_a_new_state_and_one_event_without_changing_the_draft()
@@ -103,7 +129,7 @@ public sealed class ConfirmOrderTests
     public void Input_validation_reports_every_invalid_field_before_creating_an_order()
     {
         var errors = DraftErrors(Guid.Empty,
-            Seq(new OrderLine(Guid.Empty, 0, -1m), Rice with { Quantity = -2 }));
+            Seq(new OrderLine(Guid.NewGuid(), Guid.Empty, 0, -1m), Rice with { Quantity = -2 }));
 
         Assert.Equal(new[] { "order.id.required", "lines[0].menuItemId.required",
             "lines[0].quantity.invalid", "lines[0].unitPrice.invalid", "lines[1].quantity.invalid" },
@@ -113,7 +139,7 @@ public sealed class ConfirmOrderTests
     [Fact]
     public void CreateDraft_accumulates_all_field_errors_on_a_single_line()
     {
-        var errors = DraftErrors(Id, Seq(new OrderLine(Guid.Empty, 0, -1m)));
+        var errors = DraftErrors(Id, Seq(new OrderLine(Guid.NewGuid(), Guid.Empty, 0, -1m)));
 
         Assert.Equal(new[]
         {
@@ -127,10 +153,10 @@ public sealed class ConfirmOrderTests
     public void CreateDraft_preserves_error_order_and_indexes_across_valid_and_null_lines()
     {
         var errors = DraftErrors(Id, Seq(
-            Rice with { Quantity = 0, UnitPrice = -1m },
+            Rice with { OrderLineId = Guid.NewGuid(), Quantity = 0, UnitPrice = -1m },
             Rice,
             null!,
-            Rice with { MenuItemId = Guid.Empty, Quantity = -2 }));
+            Rice with { OrderLineId = Guid.NewGuid(), MenuItemId = Guid.Empty, Quantity = -2 }));
 
         Assert.Equal(new[]
         {
@@ -143,9 +169,24 @@ public sealed class ConfirmOrderTests
     }
 
     [Fact]
+    public void Draft_and_revision_reject_lossy_prices_with_indexed_errors()
+    {
+        var lines = Seq(
+            Rice with { OrderLineId = Guid.NewGuid(), UnitPrice = 10.12345m },
+            Rice,
+            Rice with { OrderLineId = Guid.NewGuid(), UnitPrice = 100_000_000_000_000m });
+        var errors = new[] { "lines[0].unitPrice.invalid", "lines[2].unitPrice.invalid" };
+        Assert.Equal(errors, DraftErrors(Id, lines));
+
+        var rejection = Rejection(Draft(Rice).ReviseLines(lines, Now));
+        Assert.Equal(1003, rejection.Code);
+        Assert.Equal(string.Join(", ", errors), rejection.Message);
+    }
+
+    [Fact]
     public void CreateDraft_preserves_valid_lines_in_input_order_including_zero_prices()
     {
-        var free = Rice with { MenuItemId = Guid.Parse("1d8a2881-bc53-4562-b4ba-53408175b252"), UnitPrice = 0m };
+        var free = Rice with { OrderLineId = Guid.NewGuid(), MenuItemId = Guid.NewGuid(), UnitPrice = 0m };
 
         var draft = Draft(Rice, free);
 

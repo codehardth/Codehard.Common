@@ -10,7 +10,7 @@ public sealed class ConfirmDiagnosticsTests
 {
     private static readonly Guid Id = Guid.Parse("bbe1aa37-a2de-4a08-9d0f-67fa0363f46d");
     private static readonly DateTimeOffset Now = DateTimeOffset.UnixEpoch;
-    private static readonly OrderLine Rice = new(Guid.Parse("677bfa37-1076-4a20-8c93-a9838ee4ae15"), 1, 80m);
+    private static readonly OrderLine Rice = new(Guid.NewGuid(), Guid.Parse("677bfa37-1076-4a20-8c93-a9838ee4ae15"), 1, 80m);
     private const string PrivateNote = "NOTE-CANARY-5391";
     private const string PrivateToken = "TOKEN-CANARY-6682";
 

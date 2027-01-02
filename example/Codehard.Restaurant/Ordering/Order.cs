@@ -14,7 +14,8 @@ internal sealed record DomainChange<T>(T State, Seq<IDomainEvent> Events)
 
 internal sealed record OrderLinesRevised(Guid Id, DateTimeOffset Timestamp) : IDomainEvent<Guid>;
 internal sealed record OrderConfirmed(Guid Id, DateTimeOffset Timestamp) : IDomainEvent<Guid>;
-internal sealed record OrderLine(Guid MenuItemId, int Quantity, decimal UnitPrice);
+internal sealed record OrderLine(
+    Guid OrderLineId, Guid MenuItemId, int Quantity, decimal UnitPrice, string? Instructions = null);
 internal enum OrderStatus { Draft, Confirmed }
 
 internal sealed record Order : IAggregateRoot
@@ -40,10 +41,15 @@ internal sealed record Order : IAggregateRoot
             : Validation.Fail<Seq<string>, Guid>(Seq("order.id.required"));
 
     // Traverse collects errors in input order. An empty draft is valid until confirmation.
-    private static Validation<Seq<string>, Seq<OrderLine>> ValidateLines(Seq<OrderLine> lines) =>
-        lines.Map((line, index) => (line, index))
-             .Traverse<Validation<Seq<string>>, OrderLine>(x => ValidateLine(x.line, x.index))
-             .As();
+    private static Validation<Seq<string>, Seq<OrderLine>> ValidateLines(Seq<OrderLine> lines)
+    {
+        var fields = lines.Map((line, index) => (line, index))
+            .Traverse<Validation<Seq<string>>, OrderLine>(x => ValidateLine(x.line, x.index))
+            .As();
+        var ids = lines.Where(x => x is not null).Select(x => x.OrderLineId);
+        return (fields, Ensure(ids.Distinct().Count() == ids.Count(), "lines.orderLineId.duplicate"))
+            .Apply((items, _) => items).As();
+    }
 
     private static Validation<Seq<string>, OrderLine> ValidateLine(OrderLine? line, int index)
     {
@@ -52,16 +58,25 @@ internal sealed record Order : IAggregateRoot
             return Validation.Fail<Seq<string>, OrderLine>(Seq($"{path}.required"));
 
         return (
+            Ensure(line.OrderLineId != Guid.Empty, $"{path}.orderLineId.required"),
             Ensure(line.MenuItemId != Guid.Empty, $"{path}.menuItemId.required"),
             Ensure(line.Quantity > 0, $"{path}.quantity.invalid"),
-            Ensure(line.UnitPrice >= 0, $"{path}.unitPrice.invalid")
-        ).Apply((_, _, _) => line).As();
+            Ensure(IsValidUnitPrice(line.UnitPrice), $"{path}.unitPrice.invalid")
+        ).Apply((_, _, _, _) => line).As();
     }
+
+    // Price snapshots must round-trip exactly. Trailing zeroes do not change the value.
+    private static bool IsValidUnitPrice(decimal price) =>
+        price is >= 0m and <= 99_999_999_999_999.9999m && decimal.Round(price, 4) == price;
 
     private static Validation<Seq<string>, Unit> Ensure(bool condition, string error) =>
         condition
             ? Validation.Success<Seq<string>, Unit>(unit)
             : Validation.Fail<Seq<string>, Unit>(Seq(error));
+
+    // Reapply this intent to a fresh draft after a conflict. Never reuse a stale list.
+    public Fin<DomainChange<Order>> AddItem(OrderLine item, DateTimeOffset now) =>
+        ReviseLines(Lines.Add(item), now);
 
     // An explicit empty replacement clears a draft. The caller supplies price snapshots.
     public Fin<DomainChange<Order>> ReviseLines(Seq<OrderLine> lines, DateTimeOffset now)
