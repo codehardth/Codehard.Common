@@ -5,6 +5,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Codehard.Restaurant.Ordering.Persistence.Tests;
 
+using AddItemConflict = Microsoft.AspNetCore.Http.HttpResults.Conflict<AddItemError>;
+
 internal sealed record AddItemRequest(
     Guid RequestId, Guid MenuItemId, int Quantity, decimal UnitPrice, string? Instructions = null);
 internal sealed record ItemAdded(Guid OrderLineId, long Version);
@@ -20,7 +22,7 @@ internal static class DraftCommands
 {
     internal const int MaxAttempts = 5;
 
-    public static Results<Ok<ItemAdded>, BadRequest, Conflict<AddItemError>> AddItem(
+    public static Results<Ok<ItemAdded>, BadRequest, AddItemConflict> AddItem(
         DbContextOptions<DraftDb> options, Guid draftId, AddItemRequest request, DateTimeOffset now)
     {
         if (request.RequestId == Guid.Empty)
@@ -43,7 +45,7 @@ internal static class DraftCommands
 
             try
             {
-                return edit.AddItem(item, request.RequestId, now).Match<Results<Ok<ItemAdded>, BadRequest, Conflict<AddItemError>>>(
+                return edit.AddItem(item, request.RequestId, now).Match<Results<Ok<ItemAdded>, BadRequest, AddItemConflict>>(
                     Succ: added => TypedResults.Ok(added),
                     Fail: _ => TypedResults.BadRequest());
             }
